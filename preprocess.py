@@ -1,0 +1,425 @@
+"""
+preprocess.py - prepare character images for image-to-3D generation.
+
+Pipeline for each input image:
+    1. load (EXIF rotation applied) and convert to RGBA
+    2. remove the background (rembg), unless the image already has a real alpha channel
+    3. clean the mask (drop stray specks, keep the main subject)
+    4. crop to the subject, scale it, and center it on a square canvas
+
+Input is always a list of images. A single view is a list of one. When several
+views of the same character are given, they share ONE scale factor so the
+character keeps the same size in every view, which matters for multi-view
+generation.
+
+Each result carries the transparent RGBA image, an RGB version composited on a
+neutral gray background (what many image-to-3D models expect), and a few stats
+the agent layer can use later to decide whether an input is usable.
+
+Usage as a library:
+    from preprocess import preprocess_images
+    results = preprocess_images(["front.png", "side.png"], out_dir="outputs/prep")
+    results[0].rgba      # PIL RGBA image, transparent background
+    results[0].rgb       # PIL RGB image, gray background
+    results[0].info      # dict of stats and warnings
+
+Usage from the command line:
+    python preprocess.py front.png side.png back.png --out outputs/prep --size 512
+
+Dependencies: pillow, numpy, scipy, rembg with onnxruntime:
+    pip install pillow numpy scipy "rembg[cpu]"
+The first run downloads the rembg model (about 170 MB) and caches it under ~/.u2net.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Iterable, Sequence
+
+import numpy as np
+from PIL import Image, ImageOps
+
+# Pixels with alpha above this count as "subject" when measuring and cropping.
+ALPHA_THRESHOLD = 16
+
+# An input image counts as "already cut out" if at least this fraction of its
+# pixels are clearly transparent. Guards against images that are fully opaque
+# (the normal case) or that only have a few stray transparent pixels.
+PRE_CUT_TRANSPARENT_FRACTION = 0.02
+
+# Neutral gray used when compositing for models that expect a gray background.
+DEFAULT_BG_COLOR = (127, 127, 127)
+
+# Components smaller than this fraction of the largest component are treated as
+# specks and removed. Kept small so detached but real parts (a floating
+# accessory) survive.
+SPECK_FRACTION = 0.002
+
+
+@dataclass
+class PreprocessResult:
+    """One preprocessed view."""
+
+    source: str                      # input path or "<image N>"
+    rgba: Image.Image                # transparent background, square canvas
+    rgb: Image.Image                 # gray background, square canvas
+    info: dict = field(default_factory=dict)
+    saved_rgba: str | None = None    # paths, if out_dir was given
+    saved_rgb: str | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Background removal
+# --------------------------------------------------------------------------- #
+
+_rembg_session = None
+
+
+def get_rembg_session(model_name: str = "isnet-general-use"):
+    """Create (once) and return a rembg session.
+
+    isnet-general-use handles illustrated and stylized characters better than the
+    default u2net in most cases. Other options: "u2net", "birefnet-general"
+    (slower, often cleaner edges), "isnet-anime" (anime/cartoon art).
+
+    rembg runs through onnxruntime. On this machine that means CPU, which is
+    fine for a handful of images; it does not need the AMD GPU.
+    """
+    global _rembg_session
+    if _rembg_session is None:
+        try:
+            from rembg import new_session
+        except ImportError as exc:  # pragma: no cover - depends on environment
+            raise ImportError(
+                'rembg is not installed. Run: pip install "rembg[cpu]"'
+            ) from exc
+        _rembg_session = new_session(model_name)
+    return _rembg_session
+
+
+def remove_background(image: Image.Image, model_name: str = "isnet-general-use") -> Image.Image:
+    """Return an RGBA copy of `image` with the background made transparent."""
+    session = get_rembg_session(model_name)  # raises a clear error if rembg is missing
+    from rembg import remove  # imported lazily so the module loads without rembg
+
+    out = remove(image.convert("RGB"), session=session)
+    return out.convert("RGBA")
+
+
+def has_real_alpha(image: Image.Image) -> bool:
+    """True if the image already has a meaningful transparent background."""
+    if image.mode != "RGBA":
+        return False
+    alpha = np.asarray(image.getchannel("A"))
+    transparent = (alpha < 128).mean()
+    return transparent >= PRE_CUT_TRANSPARENT_FRACTION
+
+
+# --------------------------------------------------------------------------- #
+# Mask cleanup and geometry
+# --------------------------------------------------------------------------- #
+
+
+def clean_mask(rgba: Image.Image) -> Image.Image:
+    """Remove tiny disconnected specks from the alpha channel.
+
+    Keeps the largest connected component and any other component that is at
+    least SPECK_FRACTION of its size. If nothing is found, returns the image
+    unchanged.
+    """
+    from scipy import ndimage
+
+    arr = np.array(rgba)
+    alpha = arr[..., 3]
+    mask = alpha > ALPHA_THRESHOLD
+    if not mask.any():
+        return rgba
+
+    labels, count = ndimage.label(mask)
+    if count <= 1:
+        return rgba
+
+    sizes = ndimage.sum(mask, labels, index=np.arange(1, count + 1))
+    largest = sizes.max()
+    keep_ids = [i + 1 for i, s in enumerate(sizes) if s >= largest * SPECK_FRACTION]
+    keep = np.isin(labels, keep_ids)
+
+    arr[..., 3] = np.where(keep, alpha, 0)
+    return Image.fromarray(arr, "RGBA")
+
+
+def subject_bbox(rgba: Image.Image) -> tuple[int, int, int, int] | None:
+    """Bounding box (left, top, right, bottom) of the subject, or None if empty."""
+    alpha = np.asarray(rgba.getchannel("A"))
+    ys, xs = np.where(alpha > ALPHA_THRESHOLD)
+    if len(xs) == 0:
+        return None
+    return int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+
+
+def touches_border(rgba: Image.Image, margin: int = 2) -> bool:
+    """True if the subject reaches the image edge, i.e. it is probably cut off."""
+    alpha = np.asarray(rgba.getchannel("A")) > ALPHA_THRESHOLD
+    return bool(
+        alpha[:margin, :].any()
+        or alpha[-margin:, :].any()
+        or alpha[:, :margin].any()
+        or alpha[:, -margin:].any()
+    )
+
+
+def frame_subject(
+    cropped: Image.Image,
+    scale: float,
+    size: int,
+    align: str = "center",
+    baseline_margin: int = 0,
+) -> Image.Image:
+    """Scale a cropped subject by `scale` and place it on a transparent square canvas.
+
+    align = "center": subject centered both ways.
+    align = "bottom": centered horizontally, bottom edge at a fixed baseline
+                      `baseline_margin` pixels above the canvas bottom. Use this for
+                      multi-view figures so feet line up across views.
+    """
+    new_w = max(1, round(cropped.width * scale))
+    new_h = max(1, round(cropped.height * scale))
+    new_w, new_h = min(new_w, size), min(new_h, size)
+    scaled = cropped.resize((new_w, new_h), Image.LANCZOS)
+
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    x = (size - new_w) // 2
+    if align == "center":
+        y = (size - new_h) // 2
+    else:
+        y = max(0, size - baseline_margin - new_h)
+    canvas.alpha_composite(scaled, (x, y))
+    return canvas
+
+
+def composite_on_color(rgba: Image.Image, color: tuple[int, int, int]) -> Image.Image:
+    """Flatten RGBA onto a solid color and return RGB."""
+    bg = Image.new("RGBA", rgba.size, color + (255,))
+    bg.alpha_composite(rgba)
+    return bg.convert("RGB")
+
+
+# --------------------------------------------------------------------------- #
+# Main entry point
+# --------------------------------------------------------------------------- #
+
+
+def _load(item) -> tuple[str, Image.Image]:
+    """Accept a path or a PIL image. Returns (label, RGBA image)."""
+    if isinstance(item, Image.Image):
+        img = ImageOps.exif_transpose(item)
+        return "<pil image>", img.convert("RGBA")
+    path = Path(item)
+    if not path.is_file():
+        raise FileNotFoundError(f"Input image not found: {path}")
+    with Image.open(path) as im:
+        img = ImageOps.exif_transpose(im)
+        return str(path), img.convert("RGBA")
+
+
+def preprocess_images(
+    images: Sequence,
+    out_dir: str | Path | None = None,
+    size: int = 512,
+    fg_ratio: float = 0.85,
+    bg_color: tuple[int, int, int] = DEFAULT_BG_COLOR,
+    remove_bg: bool = True,
+    consistent: bool = True,
+    align: str | None = None,
+    bg_remover: Callable[[Image.Image], Image.Image] | None = None,
+    rembg_model: str = "isnet-general-use",
+) -> list[PreprocessResult]:
+    """Preprocess one or more images of a character.
+
+    images:      list of file paths and/or PIL images. A single view is a list of one.
+    out_dir:     if given, saves <name>_rgba.png and <name>_rgb.png there.
+    size:        output canvas is size x size pixels.
+    fg_ratio:    the subject's largest dimension fills this fraction of the canvas.
+    bg_color:    background color for the RGB version.
+    remove_bg:   False skips background removal (use when images are already cut out
+                 or you only want cropping and framing).
+    consistent:  with several views, use one shared scale so the character has the
+                 same size in every view. With one image this has no effect.
+    align:       "center" or "bottom". Default: "bottom" for multiple views (feet line
+                 up), "center" for a single image.
+    bg_remover:  optional function(RGB PIL image) -> RGBA PIL image. Replaces rembg;
+                 useful for swapping in another model or for testing.
+    rembg_model: rembg model name, used when bg_remover is not given.
+    """
+    if isinstance(images, (str, Path, Image.Image)):
+        images = [images]
+    images = list(images)
+    if not images:
+        raise ValueError("No images given.")
+    if not 0.1 <= fg_ratio <= 1.0:
+        raise ValueError("fg_ratio must be between 0.1 and 1.0")
+    if align is None:
+        align = "bottom" if len(images) > 1 else "center"
+    if align not in ("center", "bottom"):
+        raise ValueError("align must be 'center' or 'bottom'")
+
+    # Pass 1: load, cut out, clean, crop.
+    cropped: list[Image.Image] = []
+    labels: list[str] = []
+    infos: list[dict] = []
+
+    for item in images:
+        label, img = _load(item)
+        info: dict = {"source": label, "input_size": img.size, "warnings": []}
+
+        if has_real_alpha(img):
+            info["background"] = "kept existing transparency"
+        elif remove_bg:
+            if bg_remover is not None:
+                img = bg_remover(img.convert("RGB")).convert("RGBA")
+            else:
+                img = remove_background(img, rembg_model)
+            info["background"] = "removed"
+        else:
+            info["background"] = "not removed (remove_bg=False)"
+
+        img = clean_mask(img)
+
+        if touches_border(img):
+            info["warnings"].append(
+                "subject touches the image edge; it may be cropped in the original photo"
+            )
+
+        box = subject_bbox(img)
+        if box is None:
+            raise ValueError(
+                f"No subject found in {label}. The background removal produced an empty "
+                "mask. Try a clearer image or a different rembg_model."
+            )
+        crop = img.crop(box)
+        info["subject_size"] = crop.size
+
+        total = img.width * img.height
+        coverage = (np.asarray(img.getchannel("A")) > ALPHA_THRESHOLD).sum() / total
+        info["subject_coverage"] = round(float(coverage), 4)
+        if coverage < 0.02:
+            info["warnings"].append("subject is very small in the original image")
+
+        cropped.append(crop)
+        labels.append(label)
+        infos.append(info)
+
+    # Pass 2: choose scale(s) and frame.
+    target = fg_ratio * size
+    if consistent and len(cropped) > 1:
+        # One shared scale, set by the largest subject dimension across all views.
+        biggest = max(max(c.size) for c in cropped)
+        scales = [target / biggest] * len(cropped)
+        heights = [c.height for c in cropped]
+        if max(heights) > 0 and min(heights) / max(heights) < 0.6:
+            for info in infos:
+                info["warnings"].append(
+                    "views differ a lot in subject height; check that they show the same "
+                    "pose and camera distance"
+                )
+    else:
+        scales = [target / max(c.size) for c in cropped]
+
+    out_path = Path(out_dir) if out_dir is not None else None
+    if out_path is not None:
+        out_path.mkdir(parents=True, exist_ok=True)
+
+    # Shared baseline for "bottom" alignment: the same margin a full-height subject
+    # would have, so the tallest view is vertically centered and the rest sit on its feet.
+    baseline_margin = round((size - target) / 2)
+
+    results: list[PreprocessResult] = []
+    for i, (crop, scale, label, info) in enumerate(zip(cropped, scales, labels, infos)):
+        rgba = frame_subject(crop, scale, size, align=align, baseline_margin=baseline_margin)
+        rgb = composite_on_color(rgba, bg_color)
+        info["scale"] = round(float(scale), 4)
+        info["output_size"] = (size, size)
+
+        res = PreprocessResult(source=label, rgba=rgba, rgb=rgb, info=info)
+
+        if out_path is not None:
+            stem = Path(label).stem if not label.startswith("<") else f"image_{i + 1}"
+            # Index prefix keeps view order and avoids name clashes.
+            base = f"{i + 1:02d}_{stem}"
+            res.saved_rgba = str(out_path / f"{base}_rgba.png")
+            res.saved_rgb = str(out_path / f"{base}_rgb.png")
+            rgba.save(res.saved_rgba)
+            rgb.save(res.saved_rgb)
+
+        results.append(res)
+
+    return results
+
+
+# --------------------------------------------------------------------------- #
+# Command line
+# --------------------------------------------------------------------------- #
+
+
+def _parse_color(text: str) -> tuple[int, int, int]:
+    parts = [int(p) for p in text.split(",")]
+    if len(parts) != 3 or any(not 0 <= p <= 255 for p in parts):
+        raise argparse.ArgumentTypeError("color must be R,G,B with values 0-255")
+    return parts[0], parts[1], parts[2]
+
+
+def main(argv: Iterable[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Remove backgrounds and frame character images for image-to-3D."
+    )
+    parser.add_argument("images", nargs="+", help="one image, or several views of one character")
+    parser.add_argument("--out", default="outputs/prep", help="output folder (default: outputs/prep)")
+    parser.add_argument("--size", type=int, default=512, help="square output size in pixels")
+    parser.add_argument("--fg-ratio", type=float, default=0.85,
+                        help="fraction of the canvas the subject fills (default 0.85)")
+    parser.add_argument("--bg-color", type=_parse_color, default=DEFAULT_BG_COLOR,
+                        help="background for the RGB version as R,G,B (default 127,127,127)")
+    parser.add_argument("--no-remove-bg", action="store_true",
+                        help="skip background removal (images already cut out)")
+    parser.add_argument("--independent", action="store_true",
+                        help="scale each view on its own instead of one shared scale")
+    parser.add_argument("--align", choices=["center", "bottom"], default=None,
+                        help="vertical alignment (default: bottom for several views, center for one)")
+    parser.add_argument("--model", default="isnet-general-use",
+                        help="rembg model (default isnet-general-use; try isnet-anime, birefnet-general)")
+    args = parser.parse_args(list(argv) if argv is not None else None)
+
+    try:
+        results = preprocess_images(
+            args.images,
+            out_dir=args.out,
+            size=args.size,
+            fg_ratio=args.fg_ratio,
+            bg_color=args.bg_color,
+            remove_bg=not args.no_remove_bg,
+            consistent=not args.independent,
+            align=args.align,
+            rembg_model=args.model,
+        )
+    except (FileNotFoundError, ValueError, ImportError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    for r in results:
+        print(f"{r.source}")
+        print(f"  background: {r.info['background']}")
+        print(f"  subject {r.info['subject_size']} px -> scale {r.info['scale']}, "
+              f"coverage in original {r.info['subject_coverage']:.1%}")
+        for w in r.info["warnings"]:
+            print(f"  WARNING: {w}")
+        if r.saved_rgba:
+            print(f"  saved: {r.saved_rgba}")
+            print(f"         {r.saved_rgb}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

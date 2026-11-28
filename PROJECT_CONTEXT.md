@@ -10,7 +10,17 @@ Build a Python pipeline, orchestrated by a Claude-powered agent, that turns imag
 - Later: terrain/landscapes, generated from a heightmap or elevation data (separate module, not image-to-3D)
 
 ## Status
-Development environment is working. No pipeline code written yet.
+Development environment is working. `preprocess.py` is written (2026-11-28) and tested on synthetic images only; it has not yet been run with real rembg on the user's machine. No other pipeline code yet.
+
+### preprocess.py (done, needs a first real run)
+- `preprocess_images(images, out_dir=None, size=512, fg_ratio=0.85, ...)` takes a list of paths or PIL images (a single view is a list of one) and returns a list of `PreprocessResult` (`rgba` transparent, `rgb` on gray 127, `info` stats and warnings).
+- Background removal with rembg (default model `isnet-general-use`; alternatives `isnet-anime`, `birefnet-general`). Skips removal if the input already has real transparency. Runs on CPU through onnxruntime, not the AMD GPU.
+- Removes stray specks, crops to the subject, scales to fill `fg_ratio` of a square canvas.
+- Multiple views share one scale and sit on a common baseline (feet aligned), so the character keeps the same size across views. `--independent` and `align` override this.
+- `info["warnings"]` flags subjects touching the image edge, very small subjects, and views with very different heights, for the agent layer to use later.
+- CLI: `python preprocess.py front.png [side.png ...] --out outputs/prep --size 512`
+- Install: `pip install pillow numpy scipy "rembg[cpu]"` (first run downloads the model, about 170 MB). Not yet installed in the user's venv.
+- Not verified yet: output quality of rembg on real character images, and whether `rembg[cpu]` installs cleanly on Python 3.12 Windows.
 
 ## Environment (working as of 2026-11-28)
 - OS: Windows. Project folder: `P:\3D_Model_Agent`, opened in VS Code (Python + Pylance extensions)
@@ -74,7 +84,7 @@ Overall: about 1-2 weeks for a working prototype, 3-6 weeks for a reliable tool.
 - AMD's ROCm PyTorch on Windows is newer and less widely tested than the NVIDIA path
 
 ## Next steps
-1. Write `preprocess.py` and push it
+1. ~~Write `preprocess.py` and push it~~ done; user to `git pull`, install deps, and run it on one real character image
 2. Check which image-to-3D models run on the RX 7800 XT with ROCm on Windows, then pick one
 3. Draft a single-view `generate_single.py` and a minimal `app.py`
 4. Test on one sample image, then do a test print
