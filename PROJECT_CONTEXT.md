@@ -10,7 +10,7 @@ Build a Python pipeline, orchestrated by a Claude-powered agent, that turns imag
 - Later: terrain/landscapes, generated from a heightmap or elevation data (separate module, not image-to-3D)
 
 ## Status
-Development environment is working. `preprocess.py` is written (2026-11-28) and tested on synthetic images only; it has not yet been run with real rembg on the user's machine. No other pipeline code yet.
+Development environment is working. `preprocess.py` is written (2026-11-28) and tested on synthetic images only; it has not yet been run with real rembg on real images. No other pipeline code yet.
 
 ### preprocess.py (done, needs a first real run)
 - `preprocess_images(images, out_dir=None, size=512, fg_ratio=0.85, ...)` takes a list of paths or PIL images (a single view is a list of one) and returns a list of `PreprocessResult` (`rgba` transparent, `rgb` on gray 127, `info` stats and warnings).
@@ -18,9 +18,10 @@ Development environment is working. `preprocess.py` is written (2026-11-28) and 
 - Removes stray specks, crops to the subject, scales to fill `fg_ratio` of a square canvas.
 - Multiple views share one scale and sit on a common baseline (feet aligned), so the character keeps the same size across views. `--independent` and `align` override this.
 - `info["warnings"]` flags subjects touching the image edge, very small subjects, and views with very different heights, for the agent layer to use later.
-- CLI: `python preprocess.py front.png [side.png ...] --out outputs/prep --size 512`
-- Install: `pip install pillow numpy scipy "rembg[cpu]"` (first run downloads the model, about 170 MB). Not yet installed in the user's venv.
-- Not verified yet: output quality of rembg on real character images, and whether `rembg[cpu]` installs cleanly on Python 3.12 Windows.
+- Folders (relative to the project folder, not the current directory): put images in `inputs/`, results go to `outputs/prep/`. `inputs/` contents and `outputs/` are git-ignored; `inputs/.gitkeep` keeps the folder in the repo.
+- CLI: `python preprocess.py` processes every image in `inputs/`, each as its own character (own scale, centered, saved as `<name>_rgba.png` and `<name>_rgb.png`). `python preprocess.py --views` treats everything in `inputs/` as views of ONE character (shared scale, feet aligned, files numbered `01_`, `02_`, ... in filename order). Explicit file paths still work. Other options: `--input-dir`, `--out`, `--size`, `--fg-ratio`, `--model`, `--no-remove-bg`, `--align`. One bad image does not stop a batch.
+- Install (done in the user's venv 2026-11-28, rembg 2.0.88 on Python 3.12 Windows): `pip install pillow numpy scipy "rembg[cpu]"`. First run downloads the rembg model (about 170 MB).
+- Not verified yet: output quality of rembg on real character images (the user had not yet pulled and run it as of the last message).
 
 ## Environment (working as of 2026-11-28)
 - OS: Windows. Project folder: `P:\3D_Model_Agent`, opened in VS Code (Python + Pylance extensions)

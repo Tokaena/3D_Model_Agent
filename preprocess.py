@@ -23,8 +23,17 @@ Usage as a library:
     results[0].rgb       # PIL RGB image, gray background
     results[0].info      # dict of stats and warnings
 
-Usage from the command line:
-    python preprocess.py front.png side.png back.png --out outputs/prep --size 512
+Usage from the command line (run from anywhere; folders are relative to this file):
+    python preprocess.py
+        processes every image in the "inputs" folder next to this script, one at a
+        time, and writes the results to "outputs/prep". Each image is treated as its
+        own character.
+    python preprocess.py --views
+        same, but treats all images in "inputs" as views of ONE character (shared
+        scale, feet aligned, files numbered in filename order).
+    python preprocess.py front.png side.png --views
+        process specific files instead of the inputs folder.
+    Other options: --input-dir, --out, --size, --fg-ratio, --model, --no-remove-bg
 
 Dependencies: pillow, numpy, scipy, rembg with onnxruntime:
     pip install pillow numpy scipy "rembg[cpu]"
@@ -41,6 +50,13 @@ from typing import Callable, Iterable, Sequence
 
 import numpy as np
 from PIL import Image, ImageOps
+
+# Default folders, relative to the project folder (the folder this file lives in).
+PROJECT_DIR = Path(__file__).resolve().parent
+INPUT_DIR = PROJECT_DIR / "inputs"
+OUTPUT_DIR = PROJECT_DIR / "outputs" / "prep"
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
 # Pixels with alpha above this count as "subject" when measuring and cropping.
 ALPHA_THRESHOLD = 16
@@ -212,6 +228,18 @@ def composite_on_color(rgba: Image.Image, color: tuple[int, int, int]) -> Image.
 # --------------------------------------------------------------------------- #
 
 
+def find_input_images(folder: str | Path = INPUT_DIR) -> list[Path]:
+    """All image files directly inside `folder`, sorted by filename (case-insensitive)."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return []
+    files = [
+        p for p in folder.iterdir()
+        if p.is_file() and not p.name.startswith(".") and p.suffix.lower() in IMAGE_EXTENSIONS
+    ]
+    return sorted(files, key=lambda p: p.name.lower())
+
+
 def _load(item) -> tuple[str, Image.Image]:
     """Accept a path or a PIL image. Returns (label, RGBA image)."""
     if isinstance(item, Image.Image):
@@ -236,6 +264,7 @@ def preprocess_images(
     align: str | None = None,
     bg_remover: Callable[[Image.Image], Image.Image] | None = None,
     rembg_model: str = "isnet-general-use",
+    number_outputs: bool = True,
 ) -> list[PreprocessResult]:
     """Preprocess one or more images of a character.
 
@@ -253,6 +282,8 @@ def preprocess_images(
     bg_remover:  optional function(RGB PIL image) -> RGBA PIL image. Replaces rembg;
                  useful for swapping in another model or for testing.
     rembg_model: rembg model name, used when bg_remover is not given.
+    number_outputs: prefix saved files with 01_, 02_, ... to keep view order. Turn off
+                 when processing unrelated images one by one.
     """
     if isinstance(images, (str, Path, Image.Image)):
         images = [images]
@@ -348,7 +379,7 @@ def preprocess_images(
         if out_path is not None:
             stem = Path(label).stem if not label.startswith("<") else f"image_{i + 1}"
             # Index prefix keeps view order and avoids name clashes.
-            base = f"{i + 1:02d}_{stem}"
+            base = f"{i + 1:02d}_{stem}" if number_outputs else stem
             res.saved_rgba = str(out_path / f"{base}_rgba.png")
             res.saved_rgb = str(out_path / f"{base}_rgb.png")
             rgba.save(res.saved_rgba)
@@ -373,10 +404,19 @@ def _parse_color(text: str) -> tuple[int, int, int]:
 
 def main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Remove backgrounds and frame character images for image-to-3D."
+        description="Remove backgrounds and frame character images for image-to-3D. "
+                    "With no image arguments, processes every image in the inputs folder."
     )
-    parser.add_argument("images", nargs="+", help="one image, or several views of one character")
-    parser.add_argument("--out", default="outputs/prep", help="output folder (default: outputs/prep)")
+    parser.add_argument("images", nargs="*",
+                        help="image files to process (default: all images in the inputs folder)")
+    parser.add_argument("--input-dir", default=str(INPUT_DIR),
+                        help=f"folder to read images from (default: {INPUT_DIR})")
+    parser.add_argument("--out", default=str(OUTPUT_DIR),
+                        help=f"output folder (default: {OUTPUT_DIR})")
+    parser.add_argument("--views", action="store_true",
+                        help="treat all images as views of ONE character: shared scale, feet "
+                             "aligned, outputs numbered in filename order. Without this flag "
+                             "each image is processed on its own.")
     parser.add_argument("--size", type=int, default=512, help="square output size in pixels")
     parser.add_argument("--fg-ratio", type=float, default=0.85,
                         help="fraction of the canvas the subject fills (default 0.85)")
@@ -384,41 +424,85 @@ def main(argv: Iterable[str] | None = None) -> int:
                         help="background for the RGB version as R,G,B (default 127,127,127)")
     parser.add_argument("--no-remove-bg", action="store_true",
                         help="skip background removal (images already cut out)")
-    parser.add_argument("--independent", action="store_true",
-                        help="scale each view on its own instead of one shared scale")
     parser.add_argument("--align", choices=["center", "bottom"], default=None,
-                        help="vertical alignment (default: bottom for several views, center for one)")
+                        help="vertical alignment (default: bottom with --views, center otherwise)")
     parser.add_argument("--model", default="isnet-general-use",
                         help="rembg model (default isnet-general-use; try isnet-anime, birefnet-general)")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
-    try:
-        results = preprocess_images(
-            args.images,
-            out_dir=args.out,
-            size=args.size,
-            fg_ratio=args.fg_ratio,
-            bg_color=args.bg_color,
-            remove_bg=not args.no_remove_bg,
-            consistent=not args.independent,
-            align=args.align,
-            rembg_model=args.model,
-        )
-    except (FileNotFoundError, ValueError, ImportError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
-        return 1
+    # Decide which files to process.
+    if args.images:
+        paths = [Path(p) for p in args.images]
+    else:
+        input_dir = Path(args.input_dir)
+        paths = find_input_images(input_dir)
+        if not paths:
+            input_dir.mkdir(parents=True, exist_ok=True)
+            print(f"No images found in {input_dir}\n"
+                  f"Put your .png/.jpg/.webp images there and run this again.",
+                  file=sys.stderr)
+            return 1
+        print(f"Found {len(paths)} image(s) in {input_dir}")
 
-    for r in results:
+    common = dict(
+        out_dir=args.out,
+        size=args.size,
+        fg_ratio=args.fg_ratio,
+        bg_color=args.bg_color,
+        remove_bg=not args.no_remove_bg,
+        rembg_model=args.model,
+    )
+
+    def report(r: PreprocessResult) -> None:
         print(f"{r.source}")
         print(f"  background: {r.info['background']}")
         print(f"  subject {r.info['subject_size']} px -> scale {r.info['scale']}, "
               f"coverage in original {r.info['subject_coverage']:.1%}")
         for w in r.info["warnings"]:
             print(f"  WARNING: {w}")
-        if r.saved_rgba:
-            print(f"  saved: {r.saved_rgba}")
-            print(f"         {r.saved_rgb}")
-    return 0
+        print(f"  saved: {r.saved_rgba}")
+        print(f"         {r.saved_rgb}")
+
+    # All images are views of one character: process together.
+    if args.views:
+        try:
+            results = preprocess_images(
+                paths, consistent=True, align=args.align, number_outputs=True, **common
+            )
+        except (FileNotFoundError, ValueError, ImportError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        for r in results:
+            report(r)
+        print(f"\nDone. {len(results)} view(s) saved to {args.out}")
+        return 0
+
+    # Default: each image is its own character, processed one at a time.
+    stems = [p.stem.lower() for p in paths]
+    if len(set(stems)) != len(stems):
+        print("Error: two images share the same name (ignoring extension), so their outputs "
+              "would overwrite each other. Rename one of them.", file=sys.stderr)
+        return 1
+
+    done, failed = 0, []
+    for p in paths:
+        try:
+            results = preprocess_images(
+                [p], consistent=False, align=args.align or "center",
+                number_outputs=False, **common
+            )
+        except ImportError as exc:  # missing rembg affects every image, so stop
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"{p}\n  FAILED: {exc}")
+            failed.append(p)
+            continue
+        report(results[0])
+        done += 1
+
+    print(f"\nDone. {done} image(s) saved to {args.out}" + (f", {len(failed)} failed" if failed else ""))
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
