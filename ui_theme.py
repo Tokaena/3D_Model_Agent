@@ -1,0 +1,300 @@
+"""
+ui_theme.py - look and feel for app.py.
+
+  CSS          cute fantasy-RPG style: cream panels with brown outlines, chunky orange
+               buttons, a sky-to-grass backdrop, an EXP-gauge style progress bar. Only the
+               general style is borrowed: no official fonts, art or logos.
+  TOOLTIPS     hover text for each control, keyed by the component's elem_id.
+  OPTION_TIPS  hover text for entries inside the dropdown lists, keyed by their label.
+  js()         a small script that attaches those texts as native browser tooltips
+               (Gradio has no tooltip option of its own). It re-applies them whenever
+               the page redraws, since Gradio rebuilds parts of the page as you work.
+  style_args() works out where this Gradio version wants css/js passed (the Blocks
+               constructor in Gradio 5, launch() in Gradio 6), so the app runs on either.
+
+If the styling ever fails to load, the app still works, just plainer.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+
+SLOTS = 8  # keep in step with app.MAX_VIEWS
+
+# --------------------------------------------------------------------------- #
+# Hover text
+# --------------------------------------------------------------------------- #
+
+TOOLTIPS: dict[str, str] = {
+    "drop-zone": "Drop photos of ONE character here (front, side, back...), or click to pick files. Up to 8.",
+    "add-btn": "Add more photos of the same character.",
+    "clear-btn": "Remove all photos and start over.",
+    "model-dd": (
+        "Background removal model. General suits most art. Anime is for drawn or cartoon "
+        "characters. Quality gives the cleanest edges but is slower. A model downloads "
+        "(about 170 MB) the first time it is used."
+    ),
+    "res-dd": "Width and height of each result, in pixels. 512 suits most image-to-3D models.",
+    "fill-sl": (
+        "How much of each RESULT image the character takes up; the rest is empty margin. "
+        "It is the same for every image and has nothing to do with how your photos were "
+        "framed. 85% suits most 3D models."
+    ),
+    "process-btn": "Cut out the backgrounds and size every view to the same character height.",
+    "open-btn": "Open the folder with the saved results.",
+    "progress": (
+        "Time so far, and the estimated total. The estimate sharpens as the run goes and "
+        "learns from previous runs."
+    ),
+}
+for _i in range(SLOTS):
+    TOOLTIPS[f"angle-{_i}"] = (
+        "Camera angle this photo was taken from. 'Left' means you see the character's left "
+        "side. Used to order the views and to warn about a missing front."
+    )
+    TOOLTIPS[f"remove-{_i}"] = "Remove this photo."
+    TOOLTIPS[f"result-{_i}"] = "Result: cut out and framed, on the gray background the 3D model will see."
+    TOOLTIPS[f"badge-{_i}"] = (
+        "Percent of the original photo the character fills. "
+        "cropped: the character touches the photo's edge, so part of it may be cut off. "
+        "low-res: the photo was enlarged a lot, so the result will look soft."
+    )
+
+# Shown when hovering an entry inside an open dropdown list. Keyed by the visible label.
+OPTION_TIPS: dict[str, str] = {
+    "Front": "The camera faces the character's front.",
+    "Left": "The camera sees the character's left side.",
+    "Back": "The camera sees the character's back.",
+    "Right": "The camera sees the character's right side.",
+    "Top": "The camera looks down from above.",
+    "Unknown": "Not sure. Views with a known angle are ordered and checked; unknown ones go last.",
+    "General": "Works for most art styles. Recommended.",
+    "Anime": "For drawn, cartoon or anime characters.",
+    "Quality": "Cleanest edges, but slower. Downloads a larger model the first time.",
+}
+
+
+def js() -> str:
+    """The page-load script (a single function expression, as Gradio expects)."""
+    return """() => {
+  const tips = %s;
+  const optionTips = %s;
+  const apply = () => {
+    for (const [id, text] of Object.entries(tips)) {
+      const el = document.getElementById(id);
+      if (el && el.title !== text) el.title = text;
+    }
+    document.querySelectorAll('[role="option"], ul.options li').forEach((li) => {
+      const text = optionTips[(li.textContent || '').trim()];
+      if (text && li.title !== text) li.title = text;
+    });
+  };
+  let queued = false;
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; apply(); });
+  };
+  apply();
+  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+}""" % (json.dumps(TOOLTIPS), json.dumps(OPTION_TIPS))
+
+
+# --------------------------------------------------------------------------- #
+# Style
+# --------------------------------------------------------------------------- #
+
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap');
+
+/* Backdrop: sky fading into grass */
+body {
+  background: linear-gradient(180deg, #7cc8ff 0%, #bfe6ff 45%, #dff5b8 80%, #a5d760 100%) fixed !important;
+}
+
+/* The app column: narrower, centered, with breathing room on both sides */
+.gradio-container.gradio-container {
+  max-width: 1120px !important;
+  margin: 0 auto !important;
+  padding: 20px 28px 48px !important;
+  background: transparent !important;
+  font-family: 'Fredoka', 'Baloo 2', 'Trebuchet MS', 'Segoe UI', sans-serif !important;
+
+  /* Gradio theme colours, overridden for both light and dark mode */
+  --body-text-color: #4a2c0f;
+  --body-text-color-subdued: #7a5230;
+  --body-background-fill: transparent;
+  --background-fill-primary: #fff6dc;
+  --background-fill-secondary: #ffeab8;
+  --block-background-fill: #fff6dc;
+  --block-border-color: #7a4b1e;
+  --block-border-width: 2px;
+  --block-radius: 12px;
+  --block-label-background-fill: #ffd27a;
+  --block-label-text-color: #4a2c0f;
+  --block-title-text-color: #4a2c0f;
+  --block-info-text-color: #7a5230;
+  --border-color-primary: #7a4b1e;
+  --border-color-accent: #ff9a1f;
+  --color-accent: #ff9a1f;
+  --color-accent-soft: #ffe3b0;
+  --input-background-fill: #fffdf5;
+  --input-border-color: #7a4b1e;
+  --input-border-width: 2px;
+  --input-radius: 8px;
+  --panel-background-fill: #fff6dc;
+  --slider-color: #ff9a1f;
+  --button-primary-background-fill: linear-gradient(#ffc36b, #ff8a1e);
+  --button-primary-background-fill-hover: linear-gradient(#ffd08a, #ff9a3a);
+  --button-primary-text-color: #ffffff;
+  --button-primary-border-color: #7a4b1e;
+  --button-secondary-background-fill: linear-gradient(#fffdf5, #ffe9b8);
+  --button-secondary-background-fill-hover: linear-gradient(#ffffff, #fff0cc);
+  --button-secondary-text-color: #4a2c0f;
+  --button-secondary-border-color: #7a4b1e;
+  --shadow-drop: 0 2px 0 #c89b5c;
+}
+
+/* Title banner */
+#app-title {
+  background: linear-gradient(#ffc36b, #ff8a1e) !important;
+  border: 3px solid #7a4b1e !important;
+  border-radius: 14px !important;
+  box-shadow: 0 4px 0 #b8691a !important;
+  padding: 4px 18px !important;
+  text-align: center;
+}
+#app-title, #app-title * {
+  color: #ffffff !important;
+  margin: 0 !important;
+  font-weight: 700 !important;
+  letter-spacing: .5px;
+  text-shadow: -1px -1px 0 #7a4b1e, 1px -1px 0 #7a4b1e, -1px 1px 0 #7a4b1e, 1px 1px 0 #7a4b1e, 0 2px 0 #7a4b1e;
+}
+
+/* Panels */
+.gradio-container .block {
+  border: 2px solid #7a4b1e !important;
+  border-radius: 12px !important;
+  box-shadow: 0 2px 0 #c89b5c !important;
+}
+
+/* Drop zone */
+#drop-zone {
+  border: 3px dashed #7a4b1e !important;
+  background: #fff6dc !important;
+}
+#drop-zone:hover { background: #ffeab8 !important; }
+
+/* Buttons: chunky, press down when clicked */
+.gradio-container button.primary,
+.gradio-container button.secondary {
+  border: 3px solid #7a4b1e !important;
+  border-radius: 10px !important;
+  font-weight: 700 !important;
+  box-shadow: 0 3px 0 #b8691a !important;
+  transition: transform .06s ease, filter .12s ease;
+}
+.gradio-container button.primary {
+  background: linear-gradient(#ffc36b, #ff8a1e) !important;
+  color: #fff !important;
+  text-shadow: -1px -1px 0 #7a4b1e, 1px -1px 0 #7a4b1e, -1px 1px 0 #7a4b1e, 1px 1px 0 #7a4b1e;
+}
+.gradio-container button.secondary {
+  background: linear-gradient(#fffdf5, #ffe9b8) !important;
+  color: #4a2c0f !important;
+  box-shadow: 0 3px 0 #c89b5c !important;
+}
+
+/* Settings row and the main buttons sit centered, like the preview cards */
+#toolbar-row { justify-content: center !important; align-items: flex-end !important; gap: 10px !important; flex-wrap: wrap !important; }
+#process-btn, #open-btn { align-self: center !important; }
+#process-btn { width: 260px !important; max-width: 100% !important; font-size: 1.1rem !important; }
+.gradio-container button.primary:hover,
+.gradio-container button.secondary:hover { filter: brightness(1.06); }
+.gradio-container button.primary:active,
+.gradio-container button.secondary:active { transform: translateY(2px); box-shadow: 0 1px 0 #b8691a !important; }
+
+/* Preview row: fixed-width cards that hug their image, centered, wrapping if needed */
+#slots-row { gap: 14px !important; justify-content: center !important; flex-wrap: wrap !important; }
+.slot-col {
+  flex: 0 0 190px !important;
+  width: 190px !important;
+  min-width: 190px !important;
+  max-width: 190px !important;
+  gap: 6px !important;
+}
+.slot-col img { object-fit: contain !important; }
+.slot-name p {
+  margin: 0 !important;
+  font-weight: 600;
+  font-size: .9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slot-badge p { margin: 0 !important; text-align: center; font-weight: 600; font-size: .85rem; }
+
+/* Progress: an EXP-gauge */
+#progress {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+}
+.exp-wrap { display: flex; flex-direction: column; gap: 4px; max-width: 520px; margin: 0 auto; }
+.exp-bar {
+  position: relative;
+  height: 18px;
+  background: #2b1a0a;
+  border: 2px solid #4a2c0f;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .55);
+}
+.exp-fill {
+  height: 100%;
+  background: linear-gradient(#ffe896 0%, #ffc233 48%, #ff9a1f 52%, #ffb43a 100%);
+  border-radius: 8px;
+  transition: width .25s linear;
+}
+.exp-pct {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: .72rem;
+  font-weight: 700;
+  color: #fff;
+  text-shadow: 0 1px 0 #4a2c0f, 1px 0 0 #4a2c0f, -1px 0 0 #4a2c0f, 0 -1px 0 #4a2c0f;
+}
+.exp-text { text-align: center; font-size: .85rem; font-weight: 500; color: #4a2c0f; }
+.exp-done .exp-fill { background: linear-gradient(#d6f58f 0%, #8fd14f 48%, #5bb02a 52%, #7ccc3a 100%); }
+"""
+
+
+def style_args(blocks_cls) -> tuple[dict, dict]:
+    """Where this Gradio version wants css/js: (Blocks constructor kwargs, launch kwargs).
+
+    Gradio 5 takes them in gr.Blocks(...); Gradio 6 moved them to launch(). Anything the
+    installed version accepts nowhere is dropped, which leaves the app working but plainer.
+    """
+    try:
+        init_params = inspect.signature(blocks_cls.__init__).parameters
+    except (TypeError, ValueError):
+        init_params = {}
+    try:
+        launch_params = inspect.signature(blocks_cls.launch).parameters
+    except (TypeError, ValueError, AttributeError):
+        launch_params = {}
+
+    ctor: dict = {}
+    launch: dict = {}
+    for key, value in (("css", CSS), ("js", js())):
+        if key in init_params:
+            ctor[key] = value
+        elif key in launch_params:
+            launch[key] = value
+    return ctor, launch

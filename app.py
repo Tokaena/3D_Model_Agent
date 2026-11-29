@@ -10,26 +10,32 @@ Flow:
   1. Drop images (or click to browse). They are all treated as views of ONE character.
   2. The drop box shrinks to "+ Add images" / "Clear", and a row of previews appears with
      the filename above each image and an angle dropdown below it (pre-filled from the
-     filename when it contains front, left, back, right or top). Model and Size sit
-     above the row.
+     filename when it contains front, left, back, right or top). Model, Resolution and
+     Output fill sit above the row.
   3. "Process" cuts out the backgrounds and sizes every view to the same character
-     height. Results appear under the matching input, with a small badge: how much of
-     the photo the character fills, and flags for a cropped or low-resolution photo.
+     height, with a progress bar showing elapsed and estimated time. Results appear under
+     the matching input with a small badge.
 
-The logic lives in plain functions (layout_for, process_files, badge_for, ...) so it can be
-tested without Gradio. All Gradio code is inside build_ui().
+Hover over any control for a short explanation (see ui_theme.py, which also holds the
+styling). The logic lives in plain functions so it can be tested without Gradio; all
+Gradio code is inside build_ui().
 """
 
 from __future__ import annotations
 
+import html as html_lib
+import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
 
 import preprocess as pp
+import ui_theme
 
 # Most views one character can have. The UI has one preview slot per view.
 MAX_VIEWS = 8
@@ -53,11 +59,20 @@ SIZE_CHOICES = [256, 512, 768, 1024]
 # A view that had to be enlarged more than this to reach the output size will look soft.
 LOW_RES_SCALE = 1.5
 
-NAME_LIMIT = 20  # characters of a filename shown above each preview
+NAME_LIMIT = 20       # characters of a filename shown above each preview
+POLL_SECONDS = 0.25   # how often the progress bar refreshes while a run is going
+
+# Where learned timings are kept (so estimates improve from run to run).
+TIMING_FILE = pp.OUTPUT_DIR.parent / "timing.json"
+
+# Seconds, used for the very first estimate before anything has been measured.
+# "load": loading a model, "cut": cutting out one image, "skip": preparing an image that
+# is already transparent, "finish": framing and saving, per image.
+DEFAULT_SECONDS = {"load": 4.0, "cut": 3.0, "skip": 0.4, "finish": 0.15}
 
 
 # --------------------------------------------------------------------------- #
-# Logic (no Gradio)
+# Image list handling (no Gradio)
 # --------------------------------------------------------------------------- #
 
 
@@ -136,8 +151,8 @@ def layout_for(paths: Sequence[str], angles: Sequence[str], notice: str = "") ->
 
 
 def badge_for(info: dict) -> str:
-    """Small caption under a result: "62%", "62% · ⚠ cropped", "62% · ⚠ low-res"."""
-    parts = [f"{round(info.get('frame_fill', 0) * 100)}%"]
+    """Small caption under a result: "62% of photo", plus "⚠ cropped" / "⚠ low-res" flags."""
+    parts = [f"{round(info.get('frame_fill', 0) * 100)}% of photo"]
     if info.get("cropped"):
         parts.append("⚠ cropped")
     if info.get("scale", 0) > LOW_RES_SCALE:
@@ -153,6 +168,11 @@ def status_for(result: dict, angles: Sequence[str]) -> str:
     return ("⚠ " + " · ".join(msgs)) if msgs else ""
 
 
+# --------------------------------------------------------------------------- #
+# Processing (no Gradio)
+# --------------------------------------------------------------------------- #
+
+
 def process_files(
     paths: Sequence[str],
     angles: Sequence[str | None] | None = None,
@@ -164,12 +184,18 @@ def process_files(
     out_root: str | Path | None = None,
     bg_remover: Callable | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    cut_flags: Sequence[bool] | None = None,
 ) -> dict:
     """Run preprocessing for the UI.
 
     views=True (the UI's only mode): all paths are views of ONE character, sized to the
     same character height and ordered front/left/back/right/top. views=False: each path
     is its own character.
+
+    on_progress(done, total, name) is called as the run advances: (-1, n, "Loading model")
+    before the model loads, (i, n, name) as each image starts, (n, n, "finishing") when
+    the images are done and framing starts, and (n, n, "done") at the very end.
+    cut_flags says which images need background removal (computed if not given).
 
     Every call writes into its own timestamped folder under out_root.
 
@@ -182,6 +208,16 @@ def process_files(
         raise ValueError("No images given.")
     if angles is None:
         angles = [None] * len(paths)
+
+    # Load the model up front, so its start-up time is its own step rather than being
+    # hidden inside the first image.
+    if remove_bg and bg_remover is None:
+        if cut_flags is None:
+            cut_flags = [pp.needs_cutout(p) for p in paths]
+        if any(cut_flags) and not pp.session_loaded(model):
+            if on_progress:
+                on_progress(-1, len(paths), "Loading model")
+            pp.get_rembg_session(model)   # raises ImportError with an install hint if rembg is missing
 
     out_root = Path(out_root) if out_root is not None else pp.OUTPUT_DIR
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -213,10 +249,8 @@ def process_files(
             )
             for k, item in enumerate(items):
                 slots[order[k]] = item
-        except (FileNotFoundError, ValueError) as exc:
+        except (OSError, ValueError) as exc:     # OSError covers missing and unreadable files
             errors.append(("views", str(exc)))
-        if on_progress:
-            on_progress(len(paths), len(paths), "done")
     else:
         for i, p in enumerate(paths):
             name = Path(p).name
@@ -228,10 +262,10 @@ def process_files(
                 )
                 items += got
                 slots[i] = got[0]
-            except (FileNotFoundError, ValueError) as exc:
+            except (OSError, ValueError) as exc:
                 errors.append((name, str(exc)))
-        if on_progress:
-            on_progress(len(paths), len(paths), "done")
+    if on_progress:
+        on_progress(len(paths), len(paths), "done")
 
     return {"run_dir": run_dir, "items": items, "slots": slots, "errors": errors}
 
@@ -249,46 +283,260 @@ def open_folder(folder: str | Path) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Progress and time estimates (no Gradio)
+# --------------------------------------------------------------------------- #
+
+
+def fmt_seconds(sec: float) -> str:
+    """4.2 -> '4.2s', 38 -> '38s', 125 -> '2m 05s'."""
+    sec = max(0.0, float(sec))
+    if sec < 9.95:
+        return f"{sec:.1f}s"
+    whole = round(sec)           # round first, so 59.6 becomes "1m 00s" rather than "60s"
+    if whole < 60:
+        return f"{whole}s"
+    minutes, rest = divmod(whole, 60)
+    return f"{minutes}m {rest:02d}s"
+
+
+def plan_stages(cut_flags_in_order: Sequence[bool], model_cold: bool) -> tuple[list[str], list[str]]:
+    """The steps of a run, in order: (kinds, labels).
+
+    kinds are "load" (only if a model has to be loaded), "cut" or "skip" for each image
+    (skip = already transparent, so no background removal), and a final "finish".
+    """
+    kinds: list[str] = []
+    labels: list[str] = []
+    n = len(cut_flags_in_order)
+    if model_cold and any(cut_flags_in_order):
+        kinds.append("load")
+        labels.append("Loading model")
+    for i, cut in enumerate(cut_flags_in_order):
+        kinds.append("cut" if cut else "skip")
+        labels.append(f"Cutting out {i + 1}/{n}" if cut else f"Preparing {i + 1}/{n}")
+    kinds.append("finish")
+    labels.append("Saving")
+    return kinds, labels
+
+
+class RunTracker:
+    """Elapsed time, estimated total and progress fraction for one Process run.
+
+    The estimate starts from learned timings (or defaults on the very first run) and is
+    corrected as steps finish: each remaining step of a kind is assumed to take as long as
+    the average of the steps of that kind already completed in this run. The bar shows
+    elapsed / (elapsed + estimated remaining), so it moves smoothly and never reaches 100%
+    until the run is really done. Safe to call from two threads (worker and UI poller).
+    """
+
+    def __init__(self, kinds: Sequence[str], estimates: dict, labels: Sequence[str] | None = None,
+                 clock: Callable[[], float] = time.monotonic):
+        self.kinds = list(kinds)
+        self.labels = list(labels) if labels is not None else list(kinds)
+        self.estimates = dict(estimates)
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._durations: list[float | None] = [None] * len(self.kinds)
+        self._stage = -1
+        self._t0: float | None = None
+        self._stage_t0: float | None = None
+        self._t_end: float | None = None
+        self._last_fraction = 0.0
+        self._offset = 1 if self.kinds and self.kinds[0] == "load" else 0
+        self.initial_total = sum(self._expected(k) for k in self.kinds)
+
+    # -- estimates ---------------------------------------------------------- #
+
+    def measured(self, kind: str) -> float | None:
+        """Average duration of the finished steps of this kind in this run, if any."""
+        done = [d for d, k in zip(self._durations, self.kinds) if k == kind and d is not None]
+        return sum(done) / len(done) if done else None
+
+    def _expected(self, kind: str) -> float:
+        m = self.measured(kind) if kind != "finish" else None
+        if m is not None:
+            return m
+        return float(self.estimates.get(kind, DEFAULT_SECONDS.get(kind, 1.0)))
+
+    # -- driving it --------------------------------------------------------- #
+
+    def start(self) -> None:
+        with self._lock:
+            self._t0 = self._stage_t0 = self.clock()
+            self._stage = 0
+
+    def enter(self, index: int) -> None:
+        """Move to a later step, closing the current one."""
+        with self._lock:
+            if self._t0 is None or self._t_end is not None:
+                return
+            index = min(index, len(self.kinds) - 1)
+            if index <= self._stage:
+                return
+            now = self.clock()
+            self._durations[self._stage] = now - self._stage_t0
+            self._stage, self._stage_t0 = index, now
+
+    def finish(self) -> None:
+        with self._lock:
+            if self._t0 is None or self._t_end is not None:
+                return
+            now = self.clock()
+            if self._durations[self._stage] is None:
+                self._durations[self._stage] = now - self._stage_t0
+            self._t_end = now
+
+    def on_progress(self, done: int, total: int, name: str) -> None:
+        """Adapter for process_files(on_progress=...)."""
+        if name == "done":
+            self.finish()
+        elif name == "finishing":
+            self.enter(len(self.kinds) - 1)
+        elif done >= 0:
+            self.enter(self._offset + done)
+
+    # -- reading it --------------------------------------------------------- #
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            if self._t0 is None:
+                return {"fraction": 0.0, "elapsed": 0.0, "est_total": self.initial_total,
+                        "est_initial": self.initial_total, "label": "Starting", "done": False}
+            finished = self._t_end is not None
+            now = self._t_end if finished else self.clock()
+            elapsed = now - self._t0
+            if finished:
+                self._last_fraction = 1.0
+                return {"fraction": 1.0, "elapsed": elapsed, "est_total": elapsed,
+                        "est_initial": self.initial_total, "label": "Done", "done": True}
+            cur = self._stage
+            cur_expected = self._expected(self.kinds[cur])
+            cur_elapsed = now - self._stage_t0
+            remaining = max(cur_expected - cur_elapsed, 0.2 * cur_expected)
+            remaining += sum(self._expected(k) for k in self.kinds[cur + 1:])
+            est_total = elapsed + remaining
+            fraction = min(elapsed / est_total, 0.99) if est_total > 0 else 0.0
+            # The estimate can grow when a step runs long; the bar must never move backwards.
+            fraction = self._last_fraction = max(fraction, self._last_fraction)
+            return {"fraction": fraction, "elapsed": elapsed, "est_total": est_total,
+                    "est_initial": self.initial_total, "label": self.labels[cur], "done": False}
+
+
+def progress_html(snap: dict) -> str:
+    """The small gauge shown while and after a run."""
+    pct = round(snap["fraction"] * 100)
+    if snap["done"]:
+        text = f"Done in {fmt_seconds(snap['elapsed'])} · estimated {fmt_seconds(snap['est_initial'])}"
+    else:
+        text = f"{html_lib.escape(snap['label'])} · {fmt_seconds(snap['elapsed'])} of ~{fmt_seconds(snap['est_total'])}"
+    cls = "exp-wrap exp-done" if snap["done"] else "exp-wrap"
+    return (
+        f'<div class="{cls}"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div>'
+        f'<span class="exp-pct">{pct}%</span></div><div class="exp-text">{text}</div></div>'
+    )
+
+
+def load_timing(path: str | Path | None = None) -> dict:
+    """Learned timings from earlier runs ({} if none or unreadable)."""
+    try:
+        data = json.loads(Path(path or TIMING_FILE).read_text(encoding="utf-8"))
+        return {k: float(v) for k, v in data.items() if isinstance(v, (int, float))}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def estimates_for(history: dict, model: str, n_images: int) -> dict:
+    """Seconds per step kind, from history where available. "finish" is the whole step."""
+    return {
+        "load": history.get(f"load:{model}", DEFAULT_SECONDS["load"]),
+        "cut": history.get(f"cut:{model}", DEFAULT_SECONDS["cut"]),
+        "skip": history.get("skip", DEFAULT_SECONDS["skip"]),
+        "finish": history.get("finish", DEFAULT_SECONDS["finish"]) * n_images,
+    }
+
+
+def update_timing(history: dict, model: str, tracker: RunTracker, n_images: int) -> dict:
+    """Blend what this run measured into the history (half old, half new)."""
+    new = dict(history)
+
+    def blend(key: str, observed: float | None) -> None:
+        if observed is None:
+            return
+        new[key] = (new[key] + observed) / 2 if key in new else observed
+
+    blend(f"load:{model}", tracker.measured("load"))
+    blend(f"cut:{model}", tracker.measured("cut"))
+    blend("skip", tracker.measured("skip"))
+    finish = tracker._durations[-1] if tracker.kinds and tracker.kinds[-1] == "finish" else None
+    blend("finish", finish / max(n_images, 1) if finish is not None else None)
+    return new
+
+
+def save_timing(data: dict, path: str | Path | None = None) -> None:
+    """Best effort: a failure to save timings must never break a run."""
+    try:
+        target = Path(path or TIMING_FILE)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------- #
 # Gradio UI
 # --------------------------------------------------------------------------- #
 
 
 def build_ui():
+    """Returns (demo, launch_kwargs). launch_kwargs carries css/js on Gradio versions that want them there."""
     import gradio as gr
 
-    with gr.Blocks(title="Figurine Agent") as demo:
+    ctor_style, launch_style = ui_theme.style_args(gr.Blocks)
+
+    def skip():
+        """An update that leaves a component unchanged."""
+        return gr.skip() if hasattr(gr, "skip") else gr.update()
+
+    with gr.Blocks(title="Figurine Agent", **ctor_style) as demo:
         paths_state = gr.State([])   # loaded image paths, in the order shown
         last_run = gr.State(None)    # folder of the most recent Process run
-        gr.Markdown("### Figurine Agent")
 
-        drop = gr.File(label="Drop images or click to browse", file_count="multiple", file_types=["image"])
+        gr.Markdown("### 🍄 Figurine Agent", elem_id="app-title")
 
-        with gr.Row(visible=False) as toolbar:
-            add_btn = gr.UploadButton("+ Add images", file_count="multiple", file_types=["image"], size="sm")
-            clear_btn = gr.Button("Clear", size="sm")
-            model_dd = gr.Dropdown(MODEL_CHOICES, value="isnet-general-use", label="Model")
-            size_dd = gr.Dropdown(SIZE_CHOICES, value=512, label="Size")
+        drop = gr.File(label="Drop images or click to browse", file_count="multiple",
+                       file_types=["image"], elem_id="drop-zone")
+
+        with gr.Row(visible=False, elem_id="toolbar-row") as toolbar:
+            add_btn = gr.UploadButton("+ Add images", file_count="multiple", file_types=["image"],
+                                      size="sm", elem_id="add-btn")
+            clear_btn = gr.Button("Clear", size="sm", elem_id="clear-btn")
+            model_dd = gr.Dropdown(MODEL_CHOICES, value="isnet-general-use", label="Model", elem_id="model-dd")
+            res_dd = gr.Dropdown(SIZE_CHOICES, value=512, label="Resolution", elem_id="res-dd")
+            fill_sl = gr.Slider(50, 100, value=85, step=5, label="Output fill %", elem_id="fill-sl")
 
         cols, names, ins, angle_dds, outs, badges, remove_btns = [], [], [], [], [], [], []
-        with gr.Row(visible=False) as slots_row:
-            for _ in range(MAX_VIEWS):
-                with gr.Column(visible=False, min_width=150) as col:
+        with gr.Row(visible=False, elem_id="slots-row") as slots_row:
+            for i in range(MAX_VIEWS):
+                with gr.Column(visible=False, scale=0, min_width=190, elem_classes=["slot-col"]) as col:
                     with gr.Row():
-                        names.append(gr.Markdown(""))
-                        remove_btns.append(gr.Button("✕", size="sm", min_width=36))
-                    ins.append(gr.Image(show_label=False, interactive=False, height=150))
-                    angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle", show_label=False))
-                    outs.append(gr.Image(show_label=False, interactive=False, height=150, visible=False))
-                    badges.append(gr.Markdown(""))
+                        names.append(gr.Markdown("", elem_classes=["slot-name"]))
+                        remove_btns.append(gr.Button("✕", size="sm", min_width=36, elem_id=f"remove-{i}"))
+                    ins.append(gr.Image(show_label=False, interactive=False, height=190))
+                    angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
+                                                 show_label=False, elem_id=f"angle-{i}"))
+                    outs.append(gr.Image(show_label=False, interactive=False, height=190,
+                                         visible=False, elem_id=f"result-{i}"))
+                    badges.append(gr.Markdown("", elem_classes=["slot-badge"], elem_id=f"badge-{i}"))
                 cols.append(col)
 
-        process_btn = gr.Button("Process", variant="primary", visible=False)
+        process_btn = gr.Button("Process", variant="primary", visible=False, elem_id="process-btn")
+        progress = gr.HTML("", visible=False, elem_id="progress")
         status = gr.Markdown("")
-        open_btn = gr.Button("Open folder", size="sm", visible=False)
+        open_btn = gr.Button("Open folder", size="sm", visible=False, elem_id="open-btn")
 
     # Order of every component the load / add / remove / clear handlers update.
     per_slot = [c for group in zip(cols, names, ins, angle_dds, outs, badges) for c in group]
-    all_outputs = [paths_state, drop, toolbar, slots_row, process_btn, status, open_btn] + per_slot
+    all_outputs = [paths_state, drop, toolbar, slots_row, process_btn, progress, status, open_btn] + per_slot
 
     def to_updates(layout: dict) -> list:
         """Translate layout_for() output into Gradio updates, in all_outputs order."""
@@ -298,6 +546,7 @@ def build_ui():
             gr.Row(visible=layout["loaded"]),
             gr.Row(visible=layout["loaded"]),
             gr.Button(visible=layout["loaded"]),
+            gr.HTML(value="", visible=False),
             layout["notice"],
             gr.Button(visible=False),
         ]
@@ -334,8 +583,8 @@ def build_ui():
     def clear():
         return to_updates(layout_for([], []))
 
-    # Outputs of the Process button: status line, Open folder, last run, then (result, badge) per slot.
-    proc_outputs = [status, open_btn, last_run] + [c for pair in zip(outs, badges) for c in pair]
+    # Outputs of the Process button: progress, status, Open folder, last run, then (result, badge) per slot.
+    proc_outputs = [progress, status, open_btn, last_run] + [c for pair in zip(outs, badges) for c in pair]
 
     def blank_slots():
         out = []
@@ -343,30 +592,76 @@ def build_ui():
             out += [gr.Image(value=None, visible=False), ""]
         return out
 
-    def process(data, progress=gr.Progress()):
+    def cleared_run(progress_value: str = "", status_text: str = "", show_progress: bool = False):
+        return [gr.HTML(value=progress_value, visible=show_progress), status_text,
+                gr.Button(visible=False), None] + blank_slots()
+
+    def tick(tracker):
+        """An update that only moves the progress bar."""
+        out = [skip() for _ in proc_outputs]
+        out[0] = gr.HTML(value=progress_html(tracker.snapshot()), visible=True)
+        return out
+
+    def process(data):
         paths, angles = current(data)
         if not paths:
-            return ["", gr.Button(visible=False), None] + blank_slots()
+            yield cleared_run()
+            return
+        model, size = data[model_dd], int(data[res_dd])
+        fill = float(data[fill_sl]) / 100
 
-        def on_progress(done, total, name):
-            progress(done / max(total, 1), desc=name)
+        # Plan the run so the bar can show an estimate from the start.
+        flags = [pp.needs_cutout(p) for p in paths]
+        order = pp.angle_order(angles)
+        kinds, labels = plan_stages([flags[i] for i in order], model_cold=not pp.session_loaded(model))
+        history = load_timing()
+        tracker = RunTracker(kinds, estimates_for(history, model, len(paths)), labels)
 
-        try:
-            result = process_files(
-                paths, angles=angles, views=True,
-                size=int(data[size_dd]), model=data[model_dd], on_progress=on_progress,
-            )
-        except (ImportError, ValueError) as exc:
-            return [f"⚠ {exc}", gr.Button(visible=False), None] + blank_slots()
+        box: dict = {}
 
-        out = [status_for(result, angles), gr.Button(visible=True), str(result["run_dir"])]
+        def work():
+            try:
+                box["result"] = process_files(
+                    paths, angles=angles, views=True, size=size, fg_ratio=fill, model=model,
+                    cut_flags=flags, on_progress=tracker.on_progress,
+                )
+            except BaseException as exc:   # reported to the user below, never lost in the thread
+                box["error"] = exc
+
+        worker = threading.Thread(target=work, daemon=True)
+        tracker.start()
+        worker.start()
+        yield cleared_run(progress_html(tracker.snapshot()), show_progress=True)   # clears old results too
+
+        while worker.is_alive():
+            worker.join(timeout=POLL_SECONDS)
+            if worker.is_alive():
+                yield tick(tracker)
+        tracker.finish()
+
+        if "error" in box:
+            exc = box["error"]
+            msg = str(exc) if isinstance(exc, (ImportError, ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
+            yield cleared_run(status_text=f"⚠ {msg}")
+            return
+
+        result = box["result"]
+        if result["items"]:
+            save_timing(update_timing(history, model, tracker, len(paths)))
+
+        out = [
+            gr.HTML(value=progress_html(tracker.snapshot()), visible=bool(result["items"])),
+            status_for(result, angles),
+            gr.Button(visible=bool(result["items"])),
+            str(result["run_dir"]) if result["items"] else None,
+        ]
         for i in range(MAX_VIEWS):
             item = result["slots"][i] if i < len(paths) else None
             if item is not None:
                 out += [gr.Image(value=item.rgb, visible=True), badge_for(item.info)]
             else:
                 out += [gr.Image(value=None, visible=False), "⚠ failed" if i < len(paths) else ""]
-        return out
+        yield out
 
     # Events must be attached while the Blocks context is open, so re-enter it.
     angle_set = set(angle_dds)
@@ -376,21 +671,22 @@ def build_ui():
         for i, btn in enumerate(remove_btns):
             btn.click(make_remove(i), {paths_state, *angle_set}, all_outputs)
         clear_btn.click(clear, None, all_outputs)
-        process_btn.click(process, {paths_state, model_dd, size_dd, *angle_set}, proc_outputs)
+        process_btn.click(process, {paths_state, model_dd, res_dd, fill_sl, *angle_set}, proc_outputs,
+                          show_progress="hidden")
         open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
 
-    return demo
+    return demo, launch_style
 
 
 def main() -> int:
     try:
-        demo = build_ui()
+        demo, launch_style = build_ui()
     except ImportError:
         print("Gradio is not installed. Run: pip install gradio", file=sys.stderr)
         return 1
     # allowed_paths lets the UI read images from the project folder no matter where
     # the script was started from.
-    demo.queue().launch(inbrowser=True, allowed_paths=[str(pp.PROJECT_DIR)])
+    demo.queue().launch(inbrowser=True, allowed_paths=[str(pp.PROJECT_DIR)], **launch_style)
     return 0
 
 

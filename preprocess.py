@@ -103,11 +103,16 @@ class PreprocessResult:
 # Background removal
 # --------------------------------------------------------------------------- #
 
-_rembg_session = None
+_rembg_sessions: dict[str, object] = {}   # one loaded session per model name
+
+
+def session_loaded(model_name: str = "isnet-general-use") -> bool:
+    """True if this rembg model is already loaded, so using it has no start-up delay."""
+    return model_name in _rembg_sessions
 
 
 def get_rembg_session(model_name: str = "isnet-general-use"):
-    """Create (once) and return a rembg session.
+    """Create (once per model) and return a rembg session.
 
     isnet-general-use handles illustrated and stylized characters better than the
     default u2net in most cases. Other options: "u2net", "birefnet-general"
@@ -116,16 +121,15 @@ def get_rembg_session(model_name: str = "isnet-general-use"):
     rembg runs through onnxruntime. On this machine that means CPU, which is
     fine for a handful of images; it does not need the AMD GPU.
     """
-    global _rembg_session
-    if _rembg_session is None:
+    if model_name not in _rembg_sessions:
         try:
             from rembg import new_session
         except ImportError as exc:  # pragma: no cover - depends on environment
             raise ImportError(
                 'rembg is not installed. Run: pip install "rembg[cpu]"'
             ) from exc
-        _rembg_session = new_session(model_name)
-    return _rembg_session
+        _rembg_sessions[model_name] = new_session(model_name)
+    return _rembg_sessions[model_name]
 
 
 def remove_background(image: Image.Image, model_name: str = "isnet-general-use") -> Image.Image:
@@ -144,6 +148,19 @@ def has_real_alpha(image: Image.Image) -> bool:
     alpha = np.asarray(image.getchannel("A"))
     transparent = (alpha < 128).mean()
     return transparent >= PRE_CUT_TRANSPARENT_FRACTION
+
+
+def needs_cutout(item) -> bool:
+    """True if this image has no transparent background yet, so background removal must run.
+
+    Used to estimate how long a run will take. If the file cannot be read, returns True
+    and leaves the real error to the actual processing step.
+    """
+    try:
+        _, img = _load(item)
+    except Exception:
+        return True
+    return not has_real_alpha(img)
 
 
 # --------------------------------------------------------------------------- #
@@ -461,6 +478,9 @@ def preprocess_images(
         cropped.append(crop)
         labels.append(label)
         infos.append(info)
+
+    if progress is not None:
+        progress(len(images), len(images), "finishing")
 
     for a, info in zip(angle_list, infos):
         info["angle"] = a
