@@ -31,14 +31,16 @@ Development environment is working. `preprocess.py` is written and the user conf
 - PyTorch 2.9.1 with ROCm 7.2.1, installed from AMD's wheels (repo.radeon.com). `torch.cuda.is_available()` returns True and reports the RX 7800 XT. On AMD, PyTorch uses the `cuda` device name.
 - Workflow: Claude writes code into the GitHub repo (Tokaena/3D_Model_Agent, private); the user runs `git pull` in VS Code to get changes and tests locally.
 
-### app.py (written, needs a first real run)
-- Run: `pip install gradio` then `python app.py` (opens http://127.0.0.1:7860, local only).
-- Upload box takes drag and drop or click-to-browse with multi-select.
-- Mode: "Separate characters" (each image on its own) or "Views of ONE character". In views mode each image gets a thumbnail and an angle dropdown, pre-filled from the filename (front, left, back, right, top; else "Not sure"). Up to 8 views.
-- Settings accordion: remove background on/off, rembg model (general, anime, birefnet), output size, how much of the frame the character fills.
-- Results gallery shows the gray-background version; warnings listed below it. Each run saves to its own timestamped folder `outputs/prep/YYYYMMDD-HHMMSS/`. "Open output folder" button opens it in Explorer.
-- Logic lives in plain functions (`process_files`, `summarize`, `open_folder`); Gradio code is only in `build_ui()`. Later pipeline steps get added to this same page.
-- Not verified: real Gradio behavior. Likely trouble spots if it errors on first launch: the `{set}` form of inputs in `run_btn.click`, `gr.Row(visible=...)` / `gr.Image(value=...)` used as update returns (needs Gradio 4+), and the `gr.Gallery` / `gr.File(file_types=["image"])` arguments.
+### app.py (redesigned 2026-11-28; the first version worked on the user's machine, this one has not been run yet)
+- Run: `pip install gradio` then `python app.py` (http://127.0.0.1:7860, local only).
+- Single character only: every loaded image is a view of ONE character (sized to the same character height, ordered front, left, back, right, top). The "separate characters" mode and the "remove background" checkbox were removed from the UI (rembg on an image that has no background is harmless; images that are already transparent skip it automatically). The CLI still has the old per-image mode.
+- Flow: big drop box (drag and drop, or click to browse with multi-select) -> after loading it collapses to `+ Add images` and `Clear`, with Model (General / Anime / Quality) and Size (256-1024) above a single row of previews. Each preview has the filename above it, an angle dropdown (pre-filled from the filename), and a small remove button. A `Process` button sits below the row; results appear under the matching input with a badge, then an `Open folder` button. Up to 8 images.
+- Badge under each result: how much of the original photo the character fills (limiting dimension, e.g. `62%`), plus `cropped` (character touches the photo edge) and `low-res` (the view was enlarged more than 1.5x to reach the output size). The percentage is informational only, since cropping and rescaling already remove differences in framing. A one-line status under the button lists set problems only (no front view, an angle used twice, images without an angle).
+- The "how much of the frame the character fills" setting (output margin, `fg_ratio`, default 0.85) was removed from the UI. It is an OUTPUT setting that is the same for every view, not about how the input photos were framed. 0.85 is what most image-to-3D models expect. Still available in code and the CLI (`--fg-ratio`).
+- Each run saves to `outputs/prep/YYYYMMDD-HHMMSS/`.
+- Logic is in plain functions (`layout_for`, `add_images`, `remove_image`, `process_files`, `badge_for`, `status_for`); Gradio code is only in `build_ui()`. Tested against a stub only, since Gradio could not be installed in Claude's sandbox.
+- Not verified in real Gradio: `gr.UploadButton`, `gr.Button(size="sm")`, `gr.Column(min_width=...)`, returning component instances as updates (`gr.File(value=None, visible=...)`, `gr.Column(visible=...)`), and the set form of `inputs`. If it errors on launch, check these first.
+- Ideas not built: run background removal at load time and cache it so Process is instant and cutouts show before processing; per-image override for a view that is cropped or has a prop that changes its height; a mask-roughness flag (share of semi-transparent edge pixels), left out because its threshold cannot be set without real examples.
 
 ## Printer
 - FDM, H2C
@@ -95,7 +97,7 @@ Overall: about 1-2 weeks for a working prototype, 3-6 weeks for a reliable tool.
 - AMD's ROCm PyTorch on Windows is newer and less widely tested than the NVIDIA path
 
 ## Next steps
-1. ~~Write `preprocess.py` and push it~~ done and confirmed on real images. Next: user runs `app.py` once to confirm the UI works
+1. ~~Write `preprocess.py` and push it~~ done and confirmed on real images. Next: user runs the redesigned `app.py` once to confirm the UI works
 2. Check which image-to-3D models run on the RX 7800 XT with ROCm on Windows, then pick one
 3. Draft a single-view `generate_single.py` and a minimal `app.py`
 4. Test on one sample image, then do a test print

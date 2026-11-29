@@ -1,26 +1,23 @@
 """
-app.py - local web UI for the figurine pipeline.
-
-Right now it covers the preprocessing step only (background removal, crop, framing).
-Later steps (generation, repair, preview, download) will be added to this same page.
+app.py - local web UI for the figurine pipeline (preprocessing step for now).
 
 Run:
     pip install gradio
     python app.py
-A browser tab opens at http://127.0.0.1:7860 (local only, nothing leaves your PC except
-the one-time rembg model download).
+A browser tab opens at http://127.0.0.1:7860 (local only).
 
-Using it:
-  - Drag images onto the upload box, or click it to open a file picker (multi-select works).
-  - Pick "Separate characters" if each image is a different character, or "Views of ONE
-    character" if they are front/side/back shots of the same one. In the second case an
-    angle dropdown appears for each image, pre-filled from the filename when it says
-    "front", "left", "back", "right" or "top".
-  - Click "Process images". Results are saved to outputs/prep/<date-time>/ and shown on
-    the right, on the gray background the 3D models will see.
+Flow:
+  1. Drop images (or click to browse). They are all treated as views of ONE character.
+  2. The drop box shrinks to "+ Add images" / "Clear", and a row of previews appears with
+     the filename above each image and an angle dropdown below it (pre-filled from the
+     filename when it contains front, left, back, right or top). Model and Size sit
+     above the row.
+  3. "Process" cuts out the backgrounds and sizes every view to the same character
+     height. Results appear under the matching input, with a small badge: how much of
+     the photo the character fills, and flags for a cropped or low-resolution photo.
 
-The processing logic lives in plain functions (process_files and friends) so it can be
-tested without Gradio. The Gradio code is confined to build_ui().
+The logic lives in plain functions (layout_for, process_files, badge_for, ...) so it can be
+tested without Gradio. All Gradio code is inside build_ui().
 """
 
 from __future__ import annotations
@@ -34,24 +31,29 @@ from typing import Callable, Sequence
 
 import preprocess as pp
 
-# Most views a single character will have. The UI shows one angle dropdown per slot.
+# Most views one character can have. The UI has one preview slot per view.
 MAX_VIEWS = 8
 
-# (label shown, value used)
+# (label shown, value used). "Left" means the camera sees the character's left side.
 ANGLE_CHOICES = [
     ("Front", "front"),
-    ("Left side (you see their left)", "left"),
+    ("Left", "left"),
     ("Back", "back"),
-    ("Right side (you see their right)", "right"),
+    ("Right", "right"),
     ("Top", "top"),
-    ("Not sure", "unspecified"),
+    ("Unknown", "unspecified"),
 ]
-
 MODEL_CHOICES = [
-    ("General (default)", "isnet-general-use"),
-    ("Anime / cartoon art", "isnet-anime"),
-    ("High quality, slower", "birefnet-general"),
+    ("General", "isnet-general-use"),
+    ("Anime", "isnet-anime"),
+    ("Quality", "birefnet-general"),
 ]
+SIZE_CHOICES = [256, 512, 768, 1024]
+
+# A view that had to be enlarged more than this to reach the output size will look soft.
+LOW_RES_SCALE = 1.5
+
+NAME_LIMIT = 20  # characters of a filename shown above each preview
 
 
 # --------------------------------------------------------------------------- #
@@ -68,10 +70,93 @@ def path_of(f) -> str:
     return str(getattr(f, "name", f))
 
 
+def short_name(name: str, limit: int = NAME_LIMIT) -> str:
+    """Shorten a long filename but keep its extension: 'very_long_name.png' -> 'very_long_na….png'."""
+    if len(name) <= limit:
+        return name
+    stem, ext = Path(name).stem, Path(name).suffix
+    keep = max(1, limit - len(ext) - 1)
+    return stem[:keep] + "…" + ext
+
+
+def add_images(
+    paths: Sequence[str],
+    angles: Sequence[str],
+    new_paths: Sequence[str],
+    max_views: int = MAX_VIEWS,
+) -> tuple[list[str], list[str], str]:
+    """Append newly uploaded files. Existing images keep their chosen angle.
+
+    Skips files that are already loaded, guesses the angle of new ones from their
+    filename, and stops at max_views. Returns (paths, angles, notice).
+    """
+    paths, angles = list(paths), list(angles)
+    notice = ""
+    for p in new_paths:
+        p = str(p)
+        if p in paths:
+            continue
+        if len(paths) >= max_views:
+            notice = f"Max {max_views} images"
+            break
+        paths.append(p)
+        angles.append(pp.guess_angle(p) or "unspecified")
+    return paths, angles, notice
+
+
+def remove_image(paths: Sequence[str], angles: Sequence[str], index: int) -> tuple[list[str], list[str]]:
+    """Drop one image (and its angle) by position."""
+    paths, angles = list(paths), list(angles)
+    if 0 <= index < len(paths):
+        del paths[index]
+        del angles[index]
+    return paths, angles
+
+
+def layout_for(paths: Sequence[str], angles: Sequence[str], notice: str = "") -> dict:
+    """What the page should show for the current set of loaded images (plain data)."""
+    slots = []
+    for i in range(MAX_VIEWS):
+        if i < len(paths):
+            slots.append({
+                "visible": True,
+                "name": short_name(Path(paths[i]).name),
+                "image": paths[i],
+                "angle": angles[i],
+            })
+        else:
+            slots.append({"visible": False, "name": "", "image": None, "angle": "unspecified"})
+    return {
+        "paths": list(paths),
+        "loaded": bool(paths),          # settings, preview row and Process button
+        "drop_visible": not paths,      # the big drop box
+        "notice": notice,
+        "slots": slots,
+    }
+
+
+def badge_for(info: dict) -> str:
+    """Small caption under a result: "62%", "62% · ⚠ cropped", "62% · ⚠ low-res"."""
+    parts = [f"{round(info.get('frame_fill', 0) * 100)}%"]
+    if info.get("cropped"):
+        parts.append("⚠ cropped")
+    if info.get("scale", 0) > LOW_RES_SCALE:
+        parts.append("⚠ low-res")
+    return " · ".join(parts)
+
+
+def status_for(result: dict, angles: Sequence[str]) -> str:
+    """One line under the Process button: problems only, empty when all is well."""
+    msgs = list(pp.angle_issues(angles)) if result["items"] else []
+    for name, msg in result["errors"]:
+        msgs.append(msg if name == "views" else f"{name}: {msg}")
+    return ("⚠ " + " · ".join(msgs)) if msgs else ""
+
+
 def process_files(
     paths: Sequence[str],
     angles: Sequence[str | None] | None = None,
-    views: bool = False,
+    views: bool = True,
     size: int = 512,
     fg_ratio: float = 0.85,
     model: str = "isnet-general-use",
@@ -82,13 +167,15 @@ def process_files(
 ) -> dict:
     """Run preprocessing for the UI.
 
-    views=True: all paths are views of one character (shared scale, feet aligned,
-    ordered front/left/back/right/top). views=False: each path is its own character.
+    views=True (the UI's only mode): all paths are views of ONE character, sized to the
+    same character height and ordered front/left/back/right/top. views=False: each path
+    is its own character.
 
-    Every call writes into its own timestamped folder under out_root, so runs never
-    overwrite or mix with each other.
+    Every call writes into its own timestamped folder under out_root.
 
-    Returns {"run_dir": Path, "items": [PreprocessResult, ...], "errors": [(name, message)]}.
+    Returns {"run_dir": Path, "items": [...], "slots": [...], "errors": [(name, message)]}.
+    `items` are in processing order (front, left, back, ...); `slots` is aligned with the
+    input `paths` (None where an image failed) so a UI can put each result under its input.
     """
     paths = [str(p) for p in paths]
     if not paths:
@@ -111,55 +198,42 @@ def process_files(
         rembg_model=model, bg_remover=bg_remover,
     )
     items: list[pp.PreprocessResult] = []
+    slots: list[pp.PreprocessResult | None] = [None] * len(paths)
     errors: list[tuple[str, str]] = []
 
     if views:
         if len(paths) > MAX_VIEWS:
-            raise ValueError(f"Views mode supports up to {MAX_VIEWS} images (got {len(paths)}).")
-        ordered, ordered_angles = pp.sort_by_angle(paths, angles)
-        if on_progress:
-            on_progress(0, 1, "processing views")
+            raise ValueError(f"Up to {MAX_VIEWS} images (got {len(paths)}).")
+        order = pp.angle_order(angles)
         try:
             items = pp.preprocess_images(
-                ordered, angles=ordered_angles, consistent=True, number_outputs=True, **common
+                [paths[i] for i in order],
+                angles=[angles[i] for i in order],
+                consistent=True, number_outputs=True, progress=on_progress, **common,
             )
-        except ValueError as exc:
+            for k, item in enumerate(items):
+                slots[order[k]] = item
+        except (FileNotFoundError, ValueError) as exc:
             errors.append(("views", str(exc)))
         if on_progress:
-            on_progress(1, 1, "done")
+            on_progress(len(paths), len(paths), "done")
     else:
         for i, p in enumerate(paths):
             name = Path(p).name
             if on_progress:
                 on_progress(i, len(paths), name)
             try:
-                items += pp.preprocess_images(
+                got = pp.preprocess_images(
                     [p], consistent=False, align="center", number_outputs=False, **common
                 )
+                items += got
+                slots[i] = got[0]
             except (FileNotFoundError, ValueError) as exc:
                 errors.append((name, str(exc)))
         if on_progress:
             on_progress(len(paths), len(paths), "done")
 
-    return {"run_dir": run_dir, "items": items, "errors": errors}
-
-
-def summarize(result: dict) -> str:
-    """Markdown status text for a process_files result."""
-    items, errors = result["items"], result["errors"]
-    lines = []
-    if items:
-        lines.append(f"**Done.** {len(items)} image(s) saved to `{result['run_dir']}`")
-    for it in items:
-        name = Path(it.source).name
-        label = f" ({it.angle})" if it.angle else ""
-        for w in it.info["warnings"]:
-            lines.append(f"- **{name}**{label}: {w}")
-    for name, msg in errors:
-        lines.append(f"- **{name}** failed: {msg}")
-    if not items and errors:
-        lines.insert(0, "**Nothing was processed.**")
-    return "\n".join(lines)
+    return {"run_dir": run_dir, "items": items, "slots": slots, "errors": errors}
 
 
 def open_folder(folder: str | Path) -> None:
@@ -182,125 +256,126 @@ def open_folder(folder: str | Path) -> None:
 def build_ui():
     import gradio as gr
 
-    def refresh_slots(files, mode):
-        """Show one thumbnail + angle dropdown per file when in views mode."""
-        paths = [path_of(f) for f in (files or [])]
-        in_views = mode == "views"
-        updates = []
-        for i in range(MAX_VIEWS):
-            if in_views and i < len(paths):
-                p = paths[i]
-                guess = pp.guess_angle(p) or "unspecified"
-                updates += [
-                    gr.Row(visible=True),
-                    gr.Image(value=p),
-                    gr.Dropdown(value=guess, label=f"Angle of {Path(p).name}"),
-                ]
-            else:
-                updates += [gr.Row(visible=False), gr.Image(value=None), gr.Dropdown(value="unspecified")]
+    with gr.Blocks(title="Figurine Agent") as demo:
+        paths_state = gr.State([])   # loaded image paths, in the order shown
+        last_run = gr.State(None)    # folder of the most recent Process run
+        gr.Markdown("### Figurine Agent")
 
-        if in_views and len(paths) > MAX_VIEWS:
-            hint = f"Views mode supports up to {MAX_VIEWS} images; you added {len(paths)}."
-        elif in_views and len(paths) > 1:
-            hint = ("Set the angle each photo was taken from. After processing you get a "
-                    "warning if there is no front view or an angle is used twice.")
-        elif in_views and len(paths) <= 1:
-            hint = "Add two or more images to set their angles."
-        else:
-            hint = ""
-        return updates + [hint]
+        drop = gr.File(label="Drop images or click to browse", file_count="multiple", file_types=["image"])
 
-    def run(data, progress=gr.Progress()):
-        # `data` maps each input component to its value (inputs are passed as a set).
-        files, mode = data[files_box], data[mode_radio]
-        angles = [data[d] for d in drops]
-        size, fg_ratio = data[size_slider], data[fg_slider]
-        model, remove_bg = data[model_dd], data[remove_cb]
-        paths = [path_of(f) for f in (files or [])]
+        with gr.Row(visible=False) as toolbar:
+            add_btn = gr.UploadButton("+ Add images", file_count="multiple", file_types=["image"], size="sm")
+            clear_btn = gr.Button("Clear", size="sm")
+            model_dd = gr.Dropdown(MODEL_CHOICES, value="isnet-general-use", label="Model")
+            size_dd = gr.Dropdown(SIZE_CHOICES, value=512, label="Size")
+
+        cols, names, ins, angle_dds, outs, badges, remove_btns = [], [], [], [], [], [], []
+        with gr.Row(visible=False) as slots_row:
+            for _ in range(MAX_VIEWS):
+                with gr.Column(visible=False, min_width=150) as col:
+                    with gr.Row():
+                        names.append(gr.Markdown(""))
+                        remove_btns.append(gr.Button("✕", size="sm", min_width=36))
+                    ins.append(gr.Image(show_label=False, interactive=False, height=150))
+                    angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle", show_label=False))
+                    outs.append(gr.Image(show_label=False, interactive=False, height=150, visible=False))
+                    badges.append(gr.Markdown(""))
+                cols.append(col)
+
+        process_btn = gr.Button("Process", variant="primary", visible=False)
+        status = gr.Markdown("")
+        open_btn = gr.Button("Open folder", size="sm", visible=False)
+
+    # Order of every component the load / add / remove / clear handlers update.
+    per_slot = [c for group in zip(cols, names, ins, angle_dds, outs, badges) for c in group]
+    all_outputs = [paths_state, drop, toolbar, slots_row, process_btn, status, open_btn] + per_slot
+
+    def to_updates(layout: dict) -> list:
+        """Translate layout_for() output into Gradio updates, in all_outputs order."""
+        updates = [
+            layout["paths"],
+            gr.File(value=None, visible=layout["drop_visible"]),
+            gr.Row(visible=layout["loaded"]),
+            gr.Row(visible=layout["loaded"]),
+            gr.Button(visible=layout["loaded"]),
+            layout["notice"],
+            gr.Button(visible=False),
+        ]
+        for s in layout["slots"]:
+            updates += [
+                gr.Column(visible=s["visible"]),
+                s["name"],
+                gr.Image(value=s["image"]),
+                gr.Dropdown(value=s["angle"]),
+                gr.Image(value=None, visible=False),   # results are stale after any change
+                "",
+            ]
+        return updates
+
+    def current(data) -> tuple[list[str], list[str]]:
+        paths = list(data[paths_state] or [])
+        return paths, [data[d] for d in angle_dds][: len(paths)]
+
+    def make_add(source):
+        def add(data):
+            paths, angles = current(data)
+            new = [path_of(f) for f in (data[source] or [])]
+            paths, angles, notice = add_images(paths, angles, new)
+            return to_updates(layout_for(paths, angles, notice))
+        return add
+
+    def make_remove(i):
+        def remove(data):
+            paths, angles = current(data)
+            paths, angles = remove_image(paths, angles, i)
+            return to_updates(layout_for(paths, angles))
+        return remove
+
+    def clear():
+        return to_updates(layout_for([], []))
+
+    # Outputs of the Process button: status line, Open folder, last run, then (result, badge) per slot.
+    proc_outputs = [status, open_btn, last_run] + [c for pair in zip(outs, badges) for c in pair]
+
+    def blank_slots():
+        out = []
+        for _ in range(MAX_VIEWS):
+            out += [gr.Image(value=None, visible=False), ""]
+        return out
+
+    def process(data, progress=gr.Progress()):
+        paths, angles = current(data)
         if not paths:
-            return [], "Add some images first.", None
-        views = mode == "views"
+            return ["", gr.Button(visible=False), None] + blank_slots()
 
         def on_progress(done, total, name):
-            progress(done / max(total, 1), desc=f"Processing {name} (the first run downloads a model, so it can take a minute)")
+            progress(done / max(total, 1), desc=name)
 
         try:
             result = process_files(
-                paths,
-                angles=angles[: len(paths)] if views else None,
-                views=views,
-                size=int(size),
-                fg_ratio=float(fg_ratio),
-                model=model,
-                remove_bg=bool(remove_bg),
-                on_progress=on_progress,
+                paths, angles=angles, views=True,
+                size=int(data[size_dd]), model=data[model_dd], on_progress=on_progress,
             )
-        except ImportError as exc:
-            return [], f"**Error:** {exc}", None
-        except ValueError as exc:
-            return [], f"**Error:** {exc}", None
+        except (ImportError, ValueError) as exc:
+            return [f"⚠ {exc}", gr.Button(visible=False), None] + blank_slots()
 
-        gallery = []
-        for it in result["items"]:
-            cap = Path(it.source).name + (f" ({it.angle})" if it.angle else "")
-            gallery.append((it.rgb, cap))  # in-memory images avoid file-access limits
-        return gallery, summarize(result), str(result["run_dir"])
+        out = [status_for(result, angles), gr.Button(visible=True), str(result["run_dir"])]
+        for i in range(MAX_VIEWS):
+            item = result["slots"][i] if i < len(paths) else None
+            if item is not None:
+                out += [gr.Image(value=item.rgb, visible=True), badge_for(item.info)]
+            else:
+                out += [gr.Image(value=None, visible=False), "⚠ failed" if i < len(paths) else ""]
+        return out
 
-    def on_open(last_run):
-        open_folder(last_run or pp.OUTPUT_DIR)
-
-    with gr.Blocks(title="Figurine Agent") as demo:
-        gr.Markdown("# Figurine Agent\nStep 1: prepare your images (background removal and framing).")
-        last_run = gr.State(None)
-
-        with gr.Row():
-            with gr.Column(scale=1):
-                files_box = gr.File(
-                    label="Drop images here, or click to browse",
-                    file_count="multiple",
-                    file_types=["image"],
-                )
-                mode_radio = gr.Radio(
-                    choices=[
-                        ("Separate characters (each image on its own)", "separate"),
-                        ("Views of ONE character (front, side, back...)", "views"),
-                    ],
-                    value="separate",
-                    label="What are these images?",
-                )
-                hint = gr.Markdown("")
-
-                rows, thumbs, drops = [], [], []
-                for i in range(MAX_VIEWS):
-                    with gr.Row(visible=False) as r:
-                        t = gr.Image(show_label=False, interactive=False, height=110, width=110)
-                        d = gr.Dropdown(choices=ANGLE_CHOICES, value="unspecified", label="Angle")
-                    rows.append(r)
-                    thumbs.append(t)
-                    drops.append(d)
-
-                with gr.Accordion("Settings", open=False):
-                    remove_cb = gr.Checkbox(value=True, label="Remove background (untick if images are already cut out)")
-                    model_dd = gr.Dropdown(choices=MODEL_CHOICES, value="isnet-general-use", label="Background removal model")
-                    size_slider = gr.Slider(256, 1024, value=512, step=64, label="Output size (pixels)")
-                    fg_slider = gr.Slider(0.5, 1.0, value=0.85, step=0.05, label="How much of the frame the character fills")
-
-                run_btn = gr.Button("Process images", variant="primary")
-
-            with gr.Column(scale=1):
-                gallery = gr.Gallery(label="Results (what the 3D model will see)", columns=3, height=480, object_fit="contain")
-                status = gr.Markdown("")
-                open_btn = gr.Button("Open output folder")
-
-        slot_outputs = [c for trio in zip(rows, thumbs, drops) for c in trio]
-        files_box.change(refresh_slots, [files_box, mode_radio], slot_outputs + [hint])
-        mode_radio.change(refresh_slots, [files_box, mode_radio], slot_outputs + [hint])
-        run_btn.click(
-            run,
-            {files_box, mode_radio, *drops, size_slider, fg_slider, model_dd, remove_cb},
-            [gallery, status, last_run],
-        )
-        open_btn.click(on_open, [last_run], None)
+    angle_set = set(angle_dds)
+    drop.upload(make_add(drop), {drop, paths_state, *angle_set}, all_outputs)
+    add_btn.upload(make_add(add_btn), {add_btn, paths_state, *angle_set}, all_outputs)
+    for i, btn in enumerate(remove_btns):
+        btn.click(make_remove(i), {paths_state, *angle_set}, all_outputs)
+    clear_btn.click(clear, None, all_outputs)
+    process_btn.click(process, {paths_state, model_dd, size_dd, *angle_set}, proc_outputs)
+    open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
 
     return demo
 
@@ -309,7 +384,7 @@ def main() -> int:
     try:
         demo = build_ui()
     except ImportError:
-        print('Gradio is not installed. Run: pip install gradio', file=sys.stderr)
+        print("Gradio is not installed. Run: pip install gradio", file=sys.stderr)
         return 1
     # allowed_paths lets the UI read images from the project folder no matter where
     # the script was started from.

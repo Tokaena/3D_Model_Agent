@@ -268,15 +268,42 @@ def _normalize_angles(angles, count: int) -> list[str | None]:
     return out
 
 
-def sort_by_angle(items: Sequence, angles: Sequence[str | None]) -> tuple[list, list[str | None]]:
-    """Reorder items and angles into front, left, back, right, top order.
+def angle_order(angles: Sequence[str | None]) -> list[int]:
+    """Indices that put views in front, left, back, right, top order.
 
-    Unlabeled items go last. The sort is stable, so ties keep their original order.
+    Unlabeled views go last. The sort is stable, so ties keep their original order.
     """
-    norm = _normalize_angles(angles, len(items))
+    norm = _normalize_angles(angles, len(angles))
     rank = lambda a: ANGLE_ORDER.index(a) if a in ANGLE_ORDER else len(ANGLE_ORDER)
-    order = sorted(range(len(items)), key=lambda i: rank(norm[i]))
+    return sorted(range(len(norm)), key=lambda i: rank(norm[i]))
+
+
+def sort_by_angle(items: Sequence, angles: Sequence[str | None]) -> tuple[list, list[str | None]]:
+    """Reorder items and angles into front, left, back, right, top order."""
+    norm = _normalize_angles(angles, len(items))
+    order = angle_order(norm)
     return [items[i] for i in order], [norm[i] for i in order]
+
+
+def angle_issues(angles: Sequence[str | None]) -> list[str]:
+    """Short problems with a set of views, e.g. ["No front view", "Left used twice"].
+
+    Empty when there is one view, when no view has an angle, or when the set looks fine.
+    """
+    norm = _normalize_angles(angles, len(angles))
+    labeled = [a for a in norm if a]
+    if len(norm) < 2 or not labeled:
+        return []
+    issues = []
+    if "front" not in labeled:
+        issues.append("No front view")
+    for a in ANGLE_ORDER:
+        if labeled.count(a) > 1:
+            issues.append(f"{a.capitalize()} used {labeled.count(a)}x")
+    missing = len(norm) - len(labeled)
+    if missing:
+        issues.append(f"{missing} without an angle")
+    return issues
 
 
 def _check_angles(angles: list[str | None], infos: list[dict]) -> None:
@@ -331,6 +358,7 @@ def preprocess_images(
     number_outputs: bool = True,
     angles: Sequence[str | None] | None = None,
     match: str = "height",
+    progress: Callable[[int, int, str], None] | None = None,
 ) -> list[PreprocessResult]:
     """Preprocess one or more images of a character.
 
@@ -347,6 +375,8 @@ def preprocess_images(
                  character has the same height in all of them, regardless of photo
                  resolution or distance. "pixels" uses one scale in raw pixels, which only
                  works when all photos were taken the same way.
+    progress:    optional function(done, total, name) called before each image is
+                 processed, so a UI can show a progress bar.
     align:       "center" or "bottom". Default: "bottom" for multiple views (feet line
                  up), "center" for a single image.
     bg_remover:  optional function(RGB PIL image) -> RGBA PIL image. Replaces rembg;
@@ -380,7 +410,9 @@ def preprocess_images(
     labels: list[str] = []
     infos: list[dict] = []
 
-    for item in images:
+    for n, item in enumerate(images):
+        if progress is not None:
+            progress(n, len(images), Path(item).name if isinstance(item, (str, Path)) else f"image {n + 1}")
         label, img = _load(item)
         info: dict = {"source": label, "input_size": img.size, "warnings": []}
 
@@ -405,11 +437,20 @@ def preprocess_images(
         box = subject_bbox(img)
         if box is None:
             raise ValueError(
-                f"No subject found in {label}. The background removal produced an empty "
-                "mask. Try a clearer image or a different rembg_model."
+                f"No subject found in {Path(label).name}. The background removal produced "
+                "an empty mask. Try a clearer image or a different rembg_model."
             )
         crop = img.crop(box)
         info["subject_size"] = crop.size
+
+        # How much of the original photo the subject takes up. The limiting dimension
+        # (whichever of height or width reaches the edge first) is what "fills the frame"
+        # means. This is informational only: cropping and rescaling below remove any
+        # difference in how the photos were framed.
+        info["height_fill"] = round(crop.height / img.height, 3)
+        info["width_fill"] = round(crop.width / img.width, 3)
+        info["frame_fill"] = max(info["height_fill"], info["width_fill"])
+        info["cropped"] = touches_border(img)
 
         total = img.width * img.height
         coverage = (np.asarray(img.getchannel("A")) > ALPHA_THRESHOLD).sum() / total
