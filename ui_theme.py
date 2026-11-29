@@ -41,6 +41,8 @@ TOOLTIPS: dict[str, str] = {
         "It is the same for every image and has nothing to do with how your photos were "
         "framed. 85% suits most 3D models."
     ),
+    "collapse-btn": "Shrink this step to a strip of previews, or open it up again.",
+    "mini-preview": "Previews of the latest results.",
     "process-btn": "Cut out the backgrounds and size every view to the same character height.",
     "open-btn": "Open the folder with the saved results.",
     "progress": (
@@ -80,6 +82,18 @@ def js() -> str:
     return """() => {
   const tips = %s;
   const optionTips = %s;
+  // The look is built for a light page. Gradio switches to dark colours when the computer is
+  // in dark mode, which would put our brown text on dark backgrounds, so keep it light.
+  const forceLight = () => {
+    // only touch the class when it is there: remove() on a missing class still fires a mutation, which would loop forever
+    for (const el of [document.body, document.documentElement]) {
+      if (el.classList.contains('dark')) el.classList.remove('dark');
+    }
+  };
+  forceLight();
+  new MutationObserver(forceLight).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(forceLight).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+
   const apply = () => {
     for (const [id, text] of Object.entries(tips)) {
       const el = document.getElementById(id);
@@ -107,6 +121,9 @@ def js() -> str:
 
 CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&display=swap');
+
+/* Built for a light page: brown text only ever sits on cream or sky, never on dark. */
+:root { color-scheme: light; }
 
 /* Backdrop: sky fading into grass */
 body {
@@ -140,13 +157,24 @@ body {
   --color-accent: #ff9a1f;
   --color-accent-soft: #ffe3b0;
   --input-background-fill: #fffdf5;
+  --input-background-fill-focus: #fffdf5;
+  --input-background-fill-hover: #fffdf5;
   --input-border-color: #7a4b1e;
+  --block-label-border-color: #7a4b1e;
+  --block-title-background-fill: transparent;
+  --table-even-background-fill: #fff6dc;
+  --table-odd-background-fill: #ffeab8;
+  --table-row-focus: #ffe3b0;
+  --link-text-color: #b35a00;
+  --link-text-color-hover: #7a3c00;
+  --link-text-color-visited: #8a4a10;
+  --link-text-color-active: #7a3c00;
   --input-border-width: 2px;
   --input-radius: 8px;
   --panel-background-fill: #fff6dc;
   --slider-color: #ff9a1f;
-  --button-primary-background-fill: linear-gradient(#ffc36b, #ff8a1e);
-  --button-primary-background-fill-hover: linear-gradient(#ffd08a, #ff9a3a);
+  --button-primary-background-fill: linear-gradient(#d9710f, #b84a06);
+  --button-primary-background-fill-hover: linear-gradient(#e6801e, #c85a10);
   --button-primary-text-color: #ffffff;
   --button-primary-border-color: #7a4b1e;
   --button-secondary-background-fill: linear-gradient(#fffdf5, #ffe9b8);
@@ -158,7 +186,7 @@ body {
 
 /* Title banner */
 #app-title {
-  background: linear-gradient(#ffc36b, #ff8a1e) !important;
+  background: linear-gradient(#d9710f, #b84a06) !important;
   border: 3px solid #7a4b1e !important;
   border-radius: 14px !important;
   box-shadow: 0 4px 0 #b8691a !important;
@@ -167,11 +195,43 @@ body {
 }
 #app-title, #app-title * {
   color: #ffffff !important;
+  text-shadow: -1px -1px 0 #7a4b1e, 1px -1px 0 #7a4b1e, -1px 1px 0 #7a4b1e, 1px 1px 0 #7a4b1e;
   margin: 0 !important;
   font-weight: 700 !important;
   letter-spacing: .5px;
   text-shadow: -1px -1px 0 #7a4b1e, 1px -1px 0 #7a4b1e, -1px 1px 0 #7a4b1e, 1px 1px 0 #7a4b1e, 0 2px 0 #7a4b1e;
 }
+
+/* Step frame: one bordered section per pipeline step (Preprocess is step 1) */
+#step-preprocess {
+  border: 3px solid #7a4b1e !important;
+  border-radius: 18px !important;
+  background: rgba(255, 246, 220, .6) !important;
+  box-shadow: 0 4px 0 #c89b5c !important;
+  padding: 12px 18px 18px !important;
+  gap: 10px !important;
+}
+#step-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; }
+#step-title, #step-title * {
+  margin: 0 !important;
+  padding: 0 !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: #4a2c0f !important;
+  font-weight: 700 !important;
+}
+#step-body { gap: 12px !important; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+#collapse-btn { flex: 0 0 auto !important; min-width: 110px !important; max-width: 140px !important; }
+
+/* What the step shrinks to: a strip of small result previews */
+#mini-preview { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+.mini-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mini-strip img {
+  width: 56px; height: 56px; object-fit: contain;
+  background: #7f7f7f; border: 2px solid #7a4b1e; border-radius: 8px;
+}
+.mini-note { font-weight: 500; color: #4a2c0f; }
 
 /* Panels */
 .gradio-container .block {
@@ -197,7 +257,7 @@ body {
   transition: transform .06s ease, filter .12s ease;
 }
 .gradio-container button.primary {
-  background: linear-gradient(#ffc36b, #ff8a1e) !important;
+  background: linear-gradient(#d9710f, #b84a06) !important;
   color: #fff !important;
   text-shadow: -1px -1px 0 #7a4b1e, 1px -1px 0 #7a4b1e, -1px 1px 0 #7a4b1e, 1px 1px 0 #7a4b1e;
 }
@@ -268,7 +328,8 @@ body {
   font-size: .72rem;
   font-weight: 700;
   color: #fff;
-  text-shadow: 0 1px 0 #4a2c0f, 1px 0 0 #4a2c0f, -1px 0 0 #4a2c0f, 0 -1px 0 #4a2c0f;
+  /* Light text on the dark track, outlined near-black so it also reads over the bright fill */
+  text-shadow: 0 1px 0 #1d1006, 1px 0 0 #1d1006, -1px 0 0 #1d1006, 0 -1px 0 #1d1006, 0 0 3px #1d1006;
 }
 .exp-text { text-align: center; font-size: .85rem; font-weight: 500; color: #4a2c0f; }
 .exp-done .exp-fill { background: linear-gradient(#d6f58f 0%, #8fd14f 48%, #5bb02a 52%, #7ccc3a 100%); }

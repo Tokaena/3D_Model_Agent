@@ -23,7 +23,9 @@ Gradio code is inside build_ui().
 
 from __future__ import annotations
 
+import base64
 import html as html_lib
+import io
 import json
 import os
 import subprocess
@@ -34,8 +36,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
 
+from PIL import Image
+
 import preprocess as pp
 import ui_theme
+
+# Shown in the page title and the browser tab. Change it here and nowhere else.
+APP_NAME = "Meshsmith"
 
 # Most views one character can have. The UI has one preview slot per view.
 MAX_VIEWS = 8
@@ -158,6 +165,30 @@ def badge_for(info: dict) -> str:
     if info.get("scale", 0) > LOW_RES_SCALE:
         parts.append("⚠ low-res")
     return " · ".join(parts)
+
+
+def mini_html(run_dir: str | Path | None, thumb: int = 56) -> str:
+    """A compact strip of thumbnails of a finished run, shown when the step is minimized."""
+    note = '<div class="mini-strip"><span class="mini-note">Nothing processed yet</span></div>'
+    if not run_dir or not Path(run_dir).is_dir():
+        return note
+    files = sorted(Path(run_dir).glob("*_rgb.png"))
+    imgs = []
+    for f in files:
+        try:
+            with Image.open(f) as im:
+                small = im.convert("RGB")
+                small.thumbnail((thumb * 2, thumb * 2))     # twice the display size, so it stays sharp
+                buf = io.BytesIO()
+                small.save(buf, "PNG")
+        except OSError:
+            continue
+        label = html_lib.escape(f.stem.removesuffix("_rgb"), quote=True)
+        data = base64.b64encode(buf.getvalue()).decode("ascii")
+        imgs.append(f'<img alt="{label}" title="{label}" src="data:image/png;base64,{data}">')
+    if not imgs:
+        return note
+    return f'<div class="mini-strip">{"".join(imgs)}<span class="mini-note">{len(imgs)} view{"s" if len(imgs) != 1 else ""} ready</span></div>'
 
 
 def status_for(result: dict, angles: Sequence[str]) -> str:
@@ -497,46 +528,58 @@ def build_ui():
         """An update that leaves a component unchanged."""
         return gr.skip() if hasattr(gr, "skip") else gr.update()
 
-    with gr.Blocks(title="Figurine Agent", **ctor_style) as demo:
-        paths_state = gr.State([])   # loaded image paths, in the order shown
-        last_run = gr.State(None)    # folder of the most recent Process run
+    with gr.Blocks(title=APP_NAME, **ctor_style) as demo:
+        paths_state = gr.State([])        # loaded image paths, in the order shown
+        last_run = gr.State(None)         # folder of the most recent Process run
+        collapsed_state = gr.State(False)  # is the Preprocess step minimized?
 
-        gr.Markdown("### 🍄 Figurine Agent", elem_id="app-title")
+        gr.Markdown(f"### {APP_NAME}", elem_id="app-title")
 
-        drop = gr.File(label="Drop images or click to browse", file_count="multiple",
-                       file_types=["image"], elem_id="drop-zone")
+        # ---- Step 1: Preprocess, in its own bordered frame ------------------------------
+        # Later steps get their own frames below this one. Minimizing shrinks this step to
+        # a strip of thumbnails, which is also how it will look once the next step starts.
+        with gr.Column(elem_id="step-preprocess"):
+            with gr.Row(elem_id="step-header"):
+                gr.Markdown("#### 1 · Preprocess", elem_id="step-title")
+                collapse_btn = gr.Button("Minimize", size="sm", scale=0, min_width=110, elem_id="collapse-btn")
+            mini = gr.HTML("", visible=False, elem_id="mini-preview")
 
-        with gr.Row(visible=False, elem_id="toolbar-row") as toolbar:
-            add_btn = gr.UploadButton("+ Add images", file_count="multiple", file_types=["image"],
-                                      size="sm", elem_id="add-btn")
-            clear_btn = gr.Button("Clear", size="sm", elem_id="clear-btn")
-            model_dd = gr.Dropdown(MODEL_CHOICES, value="isnet-general-use", label="Model", elem_id="model-dd")
-            res_dd = gr.Dropdown(SIZE_CHOICES, value=512, label="Resolution", elem_id="res-dd")
-            fill_sl = gr.Slider(50, 100, value=85, step=5, label="Output fill %", elem_id="fill-sl")
+            with gr.Column(elem_id="step-body") as body:
+                drop = gr.File(label="Drop images or click to browse", file_count="multiple",
+                               file_types=["image"], elem_id="drop-zone")
 
-        cols, names, ins, angle_dds, outs, badges, remove_btns = [], [], [], [], [], [], []
-        with gr.Row(visible=False, elem_id="slots-row") as slots_row:
-            for i in range(MAX_VIEWS):
-                with gr.Column(visible=False, scale=0, min_width=190, elem_classes=["slot-col"]) as col:
-                    with gr.Row():
-                        names.append(gr.Markdown("", elem_classes=["slot-name"]))
-                        remove_btns.append(gr.Button("✕", size="sm", min_width=36, elem_id=f"remove-{i}"))
-                    ins.append(gr.Image(show_label=False, interactive=False, height=190))
-                    angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
-                                                 show_label=False, elem_id=f"angle-{i}"))
-                    outs.append(gr.Image(show_label=False, interactive=False, height=190,
-                                         visible=False, elem_id=f"result-{i}"))
-                    badges.append(gr.Markdown("", elem_classes=["slot-badge"], elem_id=f"badge-{i}"))
-                cols.append(col)
+                with gr.Row(visible=False, elem_id="toolbar-row") as toolbar:
+                    add_btn = gr.UploadButton("+ Add images", file_count="multiple", file_types=["image"],
+                                              size="sm", elem_id="add-btn")
+                    clear_btn = gr.Button("Clear", size="sm", elem_id="clear-btn")
+                    model_dd = gr.Dropdown(MODEL_CHOICES, value="isnet-general-use", label="Model", elem_id="model-dd")
+                    res_dd = gr.Dropdown(SIZE_CHOICES, value=512, label="Resolution", elem_id="res-dd")
+                    fill_sl = gr.Slider(50, 100, value=85, step=5, label="Output fill %", elem_id="fill-sl")
 
-        process_btn = gr.Button("Process", variant="primary", visible=False, elem_id="process-btn")
-        progress = gr.HTML("", visible=False, elem_id="progress")
-        status = gr.Markdown("")
-        open_btn = gr.Button("Open folder", size="sm", visible=False, elem_id="open-btn")
+                cols, names, ins, angle_dds, outs, badges, remove_btns = [], [], [], [], [], [], []
+                with gr.Row(visible=False, elem_id="slots-row") as slots_row:
+                    for i in range(MAX_VIEWS):
+                        with gr.Column(visible=False, scale=0, min_width=190, elem_classes=["slot-col"]) as col:
+                            with gr.Row():
+                                names.append(gr.Markdown("", elem_classes=["slot-name"]))
+                                remove_btns.append(gr.Button("✕", size="sm", min_width=36, elem_id=f"remove-{i}"))
+                            ins.append(gr.Image(show_label=False, interactive=False, height=190))
+                            angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
+                                                         show_label=False, elem_id=f"angle-{i}"))
+                            outs.append(gr.Image(show_label=False, interactive=False, height=190,
+                                                 visible=False, elem_id=f"result-{i}"))
+                            badges.append(gr.Markdown("", elem_classes=["slot-badge"], elem_id=f"badge-{i}"))
+                        cols.append(col)
+
+                process_btn = gr.Button("Process", variant="primary", visible=False, elem_id="process-btn")
+                progress = gr.HTML("", visible=False, elem_id="progress")
+                status = gr.Markdown("")
+                open_btn = gr.Button("Open folder", size="sm", visible=False, elem_id="open-btn")
 
     # Order of every component the load / add / remove / clear handlers update.
     per_slot = [c for group in zip(cols, names, ins, angle_dds, outs, badges) for c in group]
-    all_outputs = [paths_state, drop, toolbar, slots_row, process_btn, progress, status, open_btn] + per_slot
+    all_outputs = [paths_state, drop, toolbar, slots_row, process_btn, progress, status, open_btn,
+                   last_run] + per_slot
 
     def to_updates(layout: dict) -> list:
         """Translate layout_for() output into Gradio updates, in all_outputs order."""
@@ -549,6 +592,7 @@ def build_ui():
             gr.HTML(value="", visible=False),
             layout["notice"],
             gr.Button(visible=False),
+            None,                                   # any change makes the last run's results stale
         ]
         for s in layout["slots"]:
             updates += [
@@ -663,6 +707,16 @@ def build_ui():
                 out += [gr.Image(value=None, visible=False), "⚠ failed" if i < len(paths) else ""]
         yield out
 
+    def toggle_collapse(collapsed, run_dir):
+        """Minimize the Preprocess step to a strip of result thumbnails, or expand it again."""
+        collapsed = not collapsed
+        return [
+            collapsed,
+            gr.Column(visible=not collapsed),
+            gr.HTML(value=mini_html(run_dir) if collapsed else "", visible=collapsed),
+            gr.Button(value="Expand" if collapsed else "Minimize"),
+        ]
+
     # Events must be attached while the Blocks context is open, so re-enter it.
     angle_set = set(angle_dds)
     with demo:
@@ -674,6 +728,7 @@ def build_ui():
         process_btn.click(process, {paths_state, model_dd, res_dd, fill_sl, *angle_set}, proc_outputs,
                           show_progress="hidden")
         open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
+        collapse_btn.click(toggle_collapse, [collapsed_state, last_run], [collapsed_state, body, mini, collapse_btn])
 
     return demo, launch_style
 
