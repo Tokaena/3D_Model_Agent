@@ -368,14 +368,16 @@ def build_ui():
                 out += [gr.Image(value=None, visible=False), "⚠ failed" if i < len(paths) else ""]
         return out
 
+    # Events must be attached while the Blocks context is open, so re-enter it.
     angle_set = set(angle_dds)
-    drop.upload(make_add(drop), {drop, paths_state, *angle_set}, all_outputs)
-    add_btn.upload(make_add(add_btn), {add_btn, paths_state, *angle_set}, all_outputs)
-    for i, btn in enumerate(remove_btns):
-        btn.click(make_remove(i), {paths_state, *angle_set}, all_outputs)
-    clear_btn.click(clear, None, all_outputs)
-    process_btn.click(process, {paths_state, model_dd, size_dd, *angle_set}, proc_outputs)
-    open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
+    with demo:
+        drop.upload(make_add(drop), {drop, paths_state, *angle_set}, all_outputs)
+        add_btn.upload(make_add(add_btn), {add_btn, paths_state, *angle_set}, all_outputs)
+        for i, btn in enumerate(remove_btns):
+            btn.click(make_remove(i), {paths_state, *angle_set}, all_outputs)
+        clear_btn.click(clear, None, all_outputs)
+        process_btn.click(process, {paths_state, model_dd, size_dd, *angle_set}, proc_outputs)
+        open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
 
     return demo
 
