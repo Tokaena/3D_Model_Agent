@@ -330,6 +330,7 @@ def preprocess_images(
     rembg_model: str = "isnet-general-use",
     number_outputs: bool = True,
     angles: Sequence[str | None] | None = None,
+    match: str = "height",
 ) -> list[PreprocessResult]:
     """Preprocess one or more images of a character.
 
@@ -340,8 +341,12 @@ def preprocess_images(
     bg_color:    background color for the RGB version.
     remove_bg:   False skips background removal (use when images are already cut out
                  or you only want cropping and framing).
-    consistent:  with several views, use one shared scale so the character has the
-                 same size in every view. With one image this has no effect.
+    consistent:  with several views, size them so the character looks the same size in
+                 every view. With one image this has no effect.
+    match:       how consistent sizing works. "height" (default) scales each view so the
+                 character has the same height in all of them, regardless of photo
+                 resolution or distance. "pixels" uses one scale in raw pixels, which only
+                 works when all photos were taken the same way.
     align:       "center" or "bottom". Default: "bottom" for multiple views (feet line
                  up), "center" for a single image.
     bg_remover:  optional function(RGB PIL image) -> RGBA PIL image. Replaces rembg;
@@ -367,6 +372,8 @@ def preprocess_images(
     if align not in ("center", "bottom"):
         raise ValueError("align must be 'center' or 'bottom'")
     angle_list = _normalize_angles(angles, len(images))
+    if match not in ("height", "pixels"):
+        raise ValueError("match must be 'height' or 'pixels'")
 
     # Pass 1: load, cut out, clean, crop.
     cropped: list[Image.Image] = []
@@ -423,8 +430,27 @@ def preprocess_images(
 
     # Pass 2: choose scale(s) and frame.
     target = fg_ratio * size
-    if consistent and len(cropped) > 1:
-        # One shared scale, set by the largest subject dimension across all views.
+    if consistent and len(cropped) > 1 and match == "height":
+        # A standing character is the same height from every side, so scale each view
+        # until its subject has the same height. This works even when the photos have
+        # different resolutions or were taken at different distances. The view with
+        # the widest subject (relative to its height) decides how big that height can be.
+        side_views = [i for i, a in enumerate(angle_list) if a != "top"]
+        if not side_views:  # only top views: no shared height, frame each on its own
+            side_views = list(range(len(cropped)))
+        widest_ratio = max(cropped[i].width / cropped[i].height for i in side_views)
+        common_height = target / max(1.0, widest_ratio)
+        scales = [common_height / c.height for c in cropped]
+        # A top view shows depth and width, not height, so it borrows the average
+        # scale of the other views instead of being forced to the same height.
+        if len(side_views) < len(cropped):
+            avg = sum(scales[i] for i in side_views) / len(side_views)
+            for i in range(len(cropped)):
+                if i not in side_views:
+                    scales[i] = min(avg, target / max(cropped[i].size))
+    elif consistent and len(cropped) > 1:
+        # match="pixels": one shared scale in raw pixels. Only right when every photo
+        # has the same resolution and the character is the same distance from the camera.
         biggest = max(max(c.size) for c in cropped)
         scales = [target / biggest] * len(cropped)
         heights = [c.height for c in cropped]
