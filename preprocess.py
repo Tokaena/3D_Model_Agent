@@ -58,6 +58,17 @@ OUTPUT_DIR = PROJECT_DIR / "outputs" / "prep"
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
+# Camera angles a view can be labeled with, in the order multi-view models usually
+# expect them. "left" means the camera sees the character's left side, "right" the
+# right side. None means the angle is unknown.
+ANGLE_ORDER = ["front", "left", "back", "right", "top"]
+
+# Words in a filename that hint at the angle (first match wins).
+_ANGLE_HINTS = [
+    ("front", "front"), ("back", "back"), ("rear", "back"),
+    ("left", "left"), ("right", "right"), ("top", "top"), ("above", "top"),
+]
+
 # Pixels with alpha above this count as "subject" when measuring and cropping.
 ALPHA_THRESHOLD = 16
 
@@ -85,6 +96,7 @@ class PreprocessResult:
     info: dict = field(default_factory=dict)
     saved_rgba: str | None = None    # paths, if out_dir was given
     saved_rgb: str | None = None
+    angle: str | None = None         # "front", "left", "back", "right", "top" or None
 
 
 # --------------------------------------------------------------------------- #
@@ -228,6 +240,58 @@ def composite_on_color(rgba: Image.Image, color: tuple[int, int, int]) -> Image.
 # --------------------------------------------------------------------------- #
 
 
+def guess_angle(filename: str | Path) -> str | None:
+    """Guess the camera angle from a filename ("hero_front.png" -> "front"), or None."""
+    name = Path(filename).stem.lower()
+    for word, angle in _ANGLE_HINTS:
+        if word in name:
+            return angle
+    return None
+
+
+def _normalize_angles(angles, count: int) -> list[str | None]:
+    """Validate angle labels. Accepts None, "", "unspecified" for unknown."""
+    if angles is None:
+        return [None] * count
+    angles = list(angles)
+    if len(angles) != count:
+        raise ValueError(f"Got {len(angles)} angle labels for {count} images.")
+    out: list[str | None] = []
+    for a in angles:
+        a = (a or "").strip().lower()
+        if a in ("", "unspecified", "unknown", "none"):
+            out.append(None)
+        elif a in ANGLE_ORDER:
+            out.append(a)
+        else:
+            raise ValueError(f"Unknown angle '{a}'. Use one of: {', '.join(ANGLE_ORDER)}.")
+    return out
+
+
+def sort_by_angle(items: Sequence, angles: Sequence[str | None]) -> tuple[list, list[str | None]]:
+    """Reorder items and angles into front, left, back, right, top order.
+
+    Unlabeled items go last. The sort is stable, so ties keep their original order.
+    """
+    norm = _normalize_angles(angles, len(items))
+    rank = lambda a: ANGLE_ORDER.index(a) if a in ANGLE_ORDER else len(ANGLE_ORDER)
+    order = sorted(range(len(items)), key=lambda i: rank(norm[i]))
+    return [items[i] for i in order], [norm[i] for i in order]
+
+
+def _check_angles(angles: list[str | None], infos: list[dict]) -> None:
+    """Add warnings about the angle labels of a multi-view set."""
+    labeled = [a for a in angles if a]
+    for a, info in zip(angles, infos):
+        if a is None:
+            info["warnings"].append("no angle set for this view")
+        elif labeled.count(a) > 1:
+            info["warnings"].append(f"more than one view is labeled '{a}'")
+    if labeled and "front" not in labeled:
+        for info in infos:
+            info["warnings"].append("none of the views is labeled 'front'")
+
+
 def find_input_images(folder: str | Path = INPUT_DIR) -> list[Path]:
     """All image files directly inside `folder`, sorted by filename (case-insensitive)."""
     folder = Path(folder)
@@ -265,6 +329,7 @@ def preprocess_images(
     bg_remover: Callable[[Image.Image], Image.Image] | None = None,
     rembg_model: str = "isnet-general-use",
     number_outputs: bool = True,
+    angles: Sequence[str | None] | None = None,
 ) -> list[PreprocessResult]:
     """Preprocess one or more images of a character.
 
@@ -284,6 +349,11 @@ def preprocess_images(
     rembg_model: rembg model name, used when bg_remover is not given.
     number_outputs: prefix saved files with 01_, 02_, ... to keep view order. Turn off
                  when processing unrelated images one by one.
+    angles:      optional camera angle for each image, one of "front", "left", "back",
+                 "right", "top", or None/"unspecified". Goes into the saved filenames and
+                 `info["angle"]`, and with several images it adds warnings for missing,
+                 duplicate, or unlabeled angles. Use sort_by_angle() first to put the
+                 views in front, left, back, right, top order.
     """
     if isinstance(images, (str, Path, Image.Image)):
         images = [images]
@@ -296,6 +366,7 @@ def preprocess_images(
         align = "bottom" if len(images) > 1 else "center"
     if align not in ("center", "bottom"):
         raise ValueError("align must be 'center' or 'bottom'")
+    angle_list = _normalize_angles(angles, len(images))
 
     # Pass 1: load, cut out, clean, crop.
     cropped: list[Image.Image] = []
@@ -343,6 +414,13 @@ def preprocess_images(
         labels.append(label)
         infos.append(info)
 
+    for a, info in zip(angle_list, infos):
+        info["angle"] = a
+    # Only check a multi-view set once the user has labeled at least one view;
+    # with no labels at all there is nothing to check.
+    if len(cropped) > 1 and any(angle_list):
+        _check_angles(angle_list, infos)
+
     # Pass 2: choose scale(s) and frame.
     target = fg_ratio * size
     if consistent and len(cropped) > 1:
@@ -374,10 +452,12 @@ def preprocess_images(
         info["scale"] = round(float(scale), 4)
         info["output_size"] = (size, size)
 
-        res = PreprocessResult(source=label, rgba=rgba, rgb=rgb, info=info)
+        res = PreprocessResult(source=label, rgba=rgba, rgb=rgb, info=info, angle=angle_list[i])
 
         if out_path is not None:
             stem = Path(label).stem if not label.startswith("<") else f"image_{i + 1}"
+            if angle_list[i]:
+                stem = f"{angle_list[i]}_{stem}"
             # Index prefix keeps view order and avoids name clashes.
             base = f"{i + 1:02d}_{stem}" if number_outputs else stem
             res.saved_rgba = str(out_path / f"{base}_rgba.png")

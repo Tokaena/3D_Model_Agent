@@ -10,9 +10,9 @@ Build a Python pipeline, orchestrated by a Claude-powered agent, that turns imag
 - Later: terrain/landscapes, generated from a heightmap or elevation data (separate module, not image-to-3D)
 
 ## Status
-Development environment is working. `preprocess.py` is written (2026-11-28) and tested on synthetic images only; it has not yet been run with real rembg on real images. No other pipeline code yet.
+Development environment is working. `preprocess.py` is written and the user confirmed it works well on 3 real images (2026-11-28). `app.py` (Gradio UI for the preprocessing step) is written but has NOT been run with real Gradio yet: Gradio was not installable in Claude's sandbox, so the UI wiring was only tested against a stub. No other pipeline code yet.
 
-### preprocess.py (done, needs a first real run)
+### preprocess.py (done, works on real images)
 - `preprocess_images(images, out_dir=None, size=512, fg_ratio=0.85, ...)` takes a list of paths or PIL images (a single view is a list of one) and returns a list of `PreprocessResult` (`rgba` transparent, `rgb` on gray 127, `info` stats and warnings).
 - Background removal with rembg (default model `isnet-general-use`; alternatives `isnet-anime`, `birefnet-general`). Skips removal if the input already has real transparency. Runs on CPU through onnxruntime, not the AMD GPU.
 - Removes stray specks, crops to the subject, scales to fill `fg_ratio` of a square canvas.
@@ -21,7 +21,8 @@ Development environment is working. `preprocess.py` is written (2026-11-28) and 
 - Folders (relative to the project folder, not the current directory): put images in `inputs/`, results go to `outputs/prep/`. `inputs/` contents and `outputs/` are git-ignored; `inputs/.gitkeep` keeps the folder in the repo.
 - CLI: `python preprocess.py` processes every image in `inputs/`, each as its own character (own scale, centered, saved as `<name>_rgba.png` and `<name>_rgb.png`). `python preprocess.py --views` treats everything in `inputs/` as views of ONE character (shared scale, feet aligned, files numbered `01_`, `02_`, ... in filename order). Explicit file paths still work. Other options: `--input-dir`, `--out`, `--size`, `--fg-ratio`, `--model`, `--no-remove-bg`, `--align`. One bad image does not stop a batch.
 - Install (done in the user's venv 2026-11-28, rembg 2.0.88 on Python 3.12 Windows): `pip install pillow numpy scipy "rembg[cpu]"`. First run downloads the rembg model (about 170 MB).
-- Not verified yet: output quality of rembg on real character images (the user had not yet pulled and run it as of the last message).
+- Angle labels: optional `angles=[...]` (front, left, back, right, top, or None). Saved in filenames (`01_front_<name>_rgba.png`), `info["angle"]`, and `result.angle`. With several views and at least one label, it warns about unlabeled views, duplicate angles, and a missing front. `sort_by_angle()` orders views front, left, back, right, top; `guess_angle(filename)` reads the angle from names like `hero_front.png`. The CLI does not take angles yet (the UI does).
+- Whether angle labels will help depends on the chosen image-to-3D model: multi-view models usually expect views in a fixed order or with known camera angles, so the labels are what lets us order and validate them. Single-view models ignore them.
 
 ## Environment (working as of 2026-11-28)
 - OS: Windows. Project folder: `P:\3D_Model_Agent`, opened in VS Code (Python + Pylance extensions)
@@ -29,6 +30,15 @@ Development environment is working. `preprocess.py` is written (2026-11-28) and 
 - GPU: AMD Radeon RX 7800 XT (gfx1101), graphics driver 26.11.2
 - PyTorch 2.9.1 with ROCm 7.2.1, installed from AMD's wheels (repo.radeon.com). `torch.cuda.is_available()` returns True and reports the RX 7800 XT. On AMD, PyTorch uses the `cuda` device name.
 - Workflow: Claude writes code into the GitHub repo (Tokaena/3D_Model_Agent, private); the user runs `git pull` in VS Code to get changes and tests locally.
+
+### app.py (written, needs a first real run)
+- Run: `pip install gradio` then `python app.py` (opens http://127.0.0.1:7860, local only).
+- Upload box takes drag and drop or click-to-browse with multi-select.
+- Mode: "Separate characters" (each image on its own) or "Views of ONE character". In views mode each image gets a thumbnail and an angle dropdown, pre-filled from the filename (front, left, back, right, top; else "Not sure"). Up to 8 views.
+- Settings accordion: remove background on/off, rembg model (general, anime, birefnet), output size, how much of the frame the character fills.
+- Results gallery shows the gray-background version; warnings listed below it. Each run saves to its own timestamped folder `outputs/prep/YYYYMMDD-HHMMSS/`. "Open output folder" button opens it in Explorer.
+- Logic lives in plain functions (`process_files`, `summarize`, `open_folder`); Gradio code is only in `build_ui()`. Later pipeline steps get added to this same page.
+- Not verified: real Gradio behavior. Likely trouble spots if it errors on first launch: the `{set}` form of inputs in `run_btn.click`, `gr.Row(visible=...)` / `gr.Image(value=...)` used as update returns (needs Gradio 4+), and the `gr.Gallery` / `gr.File(file_types=["image"])` arguments.
 
 ## Printer
 - FDM, H2C
@@ -85,7 +95,7 @@ Overall: about 1-2 weeks for a working prototype, 3-6 weeks for a reliable tool.
 - AMD's ROCm PyTorch on Windows is newer and less widely tested than the NVIDIA path
 
 ## Next steps
-1. ~~Write `preprocess.py` and push it~~ done; user to `git pull`, install deps, and run it on one real character image
+1. ~~Write `preprocess.py` and push it~~ done and confirmed on real images. Next: user runs `app.py` once to confirm the UI works
 2. Check which image-to-3D models run on the RX 7800 XT with ROCm on Windows, then pick one
 3. Draft a single-view `generate_single.py` and a minimal `app.py`
 4. Test on one sample image, then do a test print
