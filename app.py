@@ -8,13 +8,14 @@ A browser tab opens at http://127.0.0.1:7860 (local only).
 
 Flow:
   1. Drop images (or click to browse). They are all treated as views of ONE character.
-  2. The drop box shrinks to "+ Add images" / "Clear", and a row of previews appears with
-     the filename above each image and an angle dropdown below it (pre-filled from the
-     filename when it contains front, left, back, right or top). Model, Resolution and
-     Output fill sit above the row.
-  3. "Process" cuts out the backgrounds and sizes every view to the same character
-     height, with a progress bar showing elapsed and estimated time. Results appear under
-     the matching input with a small badge.
+  2. The drop box shrinks to "+ Add images" / "Clear", and a row of cards appears. Each
+     card has the filename, the photo, an angle dropdown (pre-filled from the filename),
+     its own Model / Resolution / Fill settings and its own Process button.
+  3. "Process all" (or a card's own Process) cuts out the backgrounds and sizes the views
+     to the same character height, with a progress bar showing elapsed and estimated
+     time. Results appear under the matching input with a small badge. Background
+     removal results are kept, so redoing one photo does not redo the others.
+  4. "Next" minimizes this step to a strip of previews and opens the next step.
 
 Hover over any control for a short explanation (see ui_theme.py, which also holds the
 styling). The logic lives in plain functions so it can be tested without Gradio; all
@@ -61,13 +62,20 @@ MODEL_CHOICES = [
     ("Anime", "isnet-anime"),
     ("Quality", "birefnet-general"),
 ]
-SIZE_CHOICES = [256, 512, 768, 1024]
+SIZE_CHOICES = [(f"{n} px", n) for n in (256, 512, 768, 1024)]
+DEFAULT_MODEL = "isnet-general-use"
+DEFAULT_SIZE = 512
+DEFAULT_FILL = 85      # percent
 
 # A view that had to be enlarged more than this to reach the output size will look soft.
 LOW_RES_SCALE = 1.5
 
-NAME_LIMIT = 20       # characters of a filename shown above each preview
+NAME_LIMIT = 26       # characters of a filename shown above each preview
 POLL_SECONDS = 0.25   # how often the progress bar refreshes while a run is going
+
+# Background-removal results, kept for the life of the program so that redoing one photo
+# does not redo the others (see preprocess.cutout_key).
+CUTOUTS: dict = {}
 
 # Where learned timings are kept (so estimates improve from run to run).
 TIMING_FILE = pp.OUTPUT_DIR.parent / "timing.json"
@@ -135,8 +143,24 @@ def remove_image(paths: Sequence[str], angles: Sequence[str], index: int) -> tup
     return paths, angles
 
 
-def layout_for(paths: Sequence[str], angles: Sequence[str], notice: str = "") -> dict:
+def default_settings() -> dict:
+    """Settings a newly loaded photo starts with. `fill` is a percent."""
+    return {"model": DEFAULT_MODEL, "size": DEFAULT_SIZE, "fill": DEFAULT_FILL}
+
+
+def remove_setting(settings: Sequence[dict], index: int) -> list[dict]:
+    """Drop one photo's settings by position (matches remove_image)."""
+    settings = list(settings)
+    if 0 <= index < len(settings):
+        del settings[index]
+    return settings
+
+
+def layout_for(paths: Sequence[str], angles: Sequence[str], notice: str = "",
+               settings: Sequence[dict] | None = None) -> dict:
     """What the page should show for the current set of loaded images (plain data)."""
+    settings = list(settings or [])
+    settings += [default_settings() for _ in range(len(paths) - len(settings))]
     slots = []
     for i in range(MAX_VIEWS):
         if i < len(paths):
@@ -145,9 +169,11 @@ def layout_for(paths: Sequence[str], angles: Sequence[str], notice: str = "") ->
                 "name": short_name(Path(paths[i]).name),
                 "image": paths[i],
                 "angle": angles[i],
+                **settings[i],
             })
         else:
-            slots.append({"visible": False, "name": "", "image": None, "angle": "unspecified"})
+            slots.append({"visible": False, "name": "", "image": None, "angle": "unspecified",
+                          **default_settings()})
     return {
         "paths": list(paths),
         "loaded": bool(paths),          # settings, preview row and Process button
@@ -204,6 +230,35 @@ def status_for(result: dict, angles: Sequence[str]) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def plan_run(paths: Sequence[str], settings: Sequence[dict], done: dict, target: int | None = None):
+    """Which photos one Process click works on.
+
+    target=None is "Process all". A number is "process only this photo": the photos that
+    were already processed are framed again alongside it, with the settings they were
+    processed with, so the views stay matched in size.
+
+    Returns (include, run_settings, chosen): positions of the photos to run, their
+    settings (current ones for the chosen photos, remembered ones for the rest), and the
+    set of positions the user asked for.
+    """
+    chosen = set(range(len(paths))) if target is None else {target}
+    include = [i for i in range(len(paths)) if i in chosen or paths[i] in done]
+    run_settings = [dict(settings[i]) if i in chosen else dict(done[paths[i]]) for i in include]
+    return include, run_settings, chosen
+
+
+def merge_done(done_prev: dict, target: int | None, paths: Sequence[str], include: Sequence[int],
+               run_settings: Sequence[dict], ok: Sequence[bool]) -> dict:
+    """Which photos have a result after a run, and the settings each was processed with."""
+    done = {} if target is None else dict(done_prev)
+    for k, i in enumerate(include):
+        if ok[k]:
+            done[paths[i]] = dict(run_settings[k])
+        else:
+            done.pop(paths[i], None)
+    return done
+
+
 def process_files(
     paths: Sequence[str],
     angles: Sequence[str | None] | None = None,
@@ -216,6 +271,8 @@ def process_files(
     bg_remover: Callable | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
     cut_flags: Sequence[bool] | None = None,
+    settings: Sequence[dict] | None = None,
+    cache: dict | None = None,
 ) -> dict:
     """Run preprocessing for the UI.
 
@@ -223,10 +280,14 @@ def process_files(
     same character height and ordered front/left/back/right/top. views=False: each path
     is its own character.
 
+    settings: one {"model", "size", "fill" (percent)} per path. If not given, `size`,
+    `fg_ratio` and `model` apply to every path. cache: dict that keeps background-removal
+    results between calls.
+
     on_progress(done, total, name) is called as the run advances: (-1, n, "Loading model")
-    before the model loads, (i, n, name) as each image starts, (n, n, "finishing") when
-    the images are done and framing starts, and (n, n, "done") at the very end.
-    cut_flags says which images need background removal (computed if not given).
+    before each model that has to load, (i, n, name) as each image starts, (n, n,
+    "finishing") when the images are done and framing starts, and (n, n, "done") at the
+    very end. cut_flags says which images need background removal (computed if not given).
 
     Every call writes into its own timestamped folder under out_root.
 
@@ -237,68 +298,87 @@ def process_files(
     paths = [str(p) for p in paths]
     if not paths:
         raise ValueError("No images given.")
+    n = len(paths)
     if angles is None:
-        angles = [None] * len(paths)
+        angles = [None] * n
+    if settings is None:
+        settings = [{"model": model, "size": size, "fill": fg_ratio * 100}] * n
+    if len(settings) != n:
+        raise ValueError("One settings entry per image is needed.")
+    models = [st["model"] for st in settings]
+    sizes = [int(st["size"]) for st in settings]
+    ratios = [float(st["fill"]) / 100 for st in settings]
 
-    # Load the model up front, so its start-up time is its own step rather than being
+    # Load the models up front, so their start-up time is its own step rather than being
     # hidden inside the first image.
     if remove_bg and bg_remover is None:
         if cut_flags is None:
-            cut_flags = [pp.needs_cutout(p) for p in paths]
-        if any(cut_flags) and not pp.session_loaded(model):
-            if on_progress:
-                on_progress(-1, len(paths), "Loading model")
-            pp.get_rembg_session(model)   # raises ImportError with an install hint if rembg is missing
+            cut_flags = [pp.needs_cutout(p) and not pp.cutout_cached(cache, p, remove_bg, m)
+                         for p, m in zip(paths, models)]
+        for m in dict.fromkeys(m for m, f in zip(models, cut_flags) if f):
+            if not pp.session_loaded(m):
+                if on_progress:
+                    on_progress(-1, n, "Loading model")
+                pp.get_rembg_session(m)   # raises ImportError with an install hint if rembg is missing
 
     out_root = Path(out_root) if out_root is not None else pp.OUTPUT_DIR
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     run_dir = out_root / stamp
     # Two runs in the same second would share a folder; add a suffix instead.
-    n = 1
+    k = 1
     while run_dir.exists():
-        n += 1
-        run_dir = out_root / f"{stamp}-{n}"
+        k += 1
+        run_dir = out_root / f"{stamp}-{k}"
     run_dir.mkdir(parents=True)
 
-    common = dict(
-        out_dir=run_dir, size=size, fg_ratio=fg_ratio, remove_bg=remove_bg,
-        rembg_model=model, bg_remover=bg_remover,
-    )
+    common = dict(out_dir=run_dir, remove_bg=remove_bg, bg_remover=bg_remover, cutout_cache=cache)
     items: list[pp.PreprocessResult] = []
-    slots: list[pp.PreprocessResult | None] = [None] * len(paths)
+    slots: list[pp.PreprocessResult | None] = [None] * n
     errors: list[tuple[str, str]] = []
 
     if views:
-        if len(paths) > MAX_VIEWS:
-            raise ValueError(f"Up to {MAX_VIEWS} images (got {len(paths)}).")
+        if n > MAX_VIEWS:
+            raise ValueError(f"Up to {MAX_VIEWS} images (got {n}).")
         order = pp.angle_order(angles)
         try:
             items = pp.preprocess_images(
                 [paths[i] for i in order],
                 angles=[angles[i] for i in order],
+                size=[sizes[i] for i in order],
+                fg_ratio=[ratios[i] for i in order],
+                rembg_model=[models[i] for i in order],
                 consistent=True, number_outputs=True, progress=on_progress, **common,
             )
-            for k, item in enumerate(items):
-                slots[order[k]] = item
+            for j, item in enumerate(items):
+                slots[order[j]] = item
         except (OSError, ValueError) as exc:     # OSError covers missing and unreadable files
             errors.append(("views", str(exc)))
     else:
         for i, p in enumerate(paths):
             name = Path(p).name
             if on_progress:
-                on_progress(i, len(paths), name)
+                on_progress(i, n, name)
             try:
                 got = pp.preprocess_images(
-                    [p], consistent=False, align="center", number_outputs=False, **common
+                    [p], consistent=False, align="center", number_outputs=False,
+                    size=sizes[i], fg_ratio=ratios[i], rembg_model=models[i], **common,
                 )
                 items += got
                 slots[i] = got[0]
             except (OSError, ValueError) as exc:
                 errors.append((name, str(exc)))
     if on_progress:
-        on_progress(len(paths), len(paths), "done")
+        on_progress(n, n, "done")
 
     return {"run_dir": run_dir, "items": items, "slots": slots, "errors": errors}
+
+
+def shutdown(delay: float = 0.6, exit_fn: Callable[[int], None] = os._exit) -> threading.Timer:
+    """Stop the program shortly from now (long enough for the page to receive its reply)."""
+    timer = threading.Timer(delay, exit_fn, args=(0,))
+    timer.daemon = True
+    timer.start()
+    return timer
 
 
 def open_folder(folder: str | Path) -> None:
@@ -330,18 +410,20 @@ def fmt_seconds(sec: float) -> str:
     return f"{minutes}m {rest:02d}s"
 
 
-def plan_stages(cut_flags_in_order: Sequence[bool], model_cold: bool) -> tuple[list[str], list[str]]:
+def plan_stages(cut_flags_in_order: Sequence[bool], model_cold: bool | int) -> tuple[list[str], list[str]]:
     """The steps of a run, in order: (kinds, labels).
 
-    kinds are "load" (only if a model has to be loaded), "cut" or "skip" for each image
-    (skip = already transparent, so no background removal), and a final "finish".
+    kinds are "load" (once for each model that has to be loaded; model_cold is that
+    count, or True for one), "cut" or "skip" for each image (skip = already transparent
+    or already cut out earlier, so no background removal), and a final "finish".
     """
     kinds: list[str] = []
     labels: list[str] = []
     n = len(cut_flags_in_order)
-    if model_cold and any(cut_flags_in_order):
+    loads = int(model_cold) if any(cut_flags_in_order) else 0
+    for j in range(loads):
         kinds.append("load")
-        labels.append("Loading model")
+        labels.append("Loading model" if loads == 1 else f"Loading model {j + 1}/{loads}")
     for i, cut in enumerate(cut_flags_in_order):
         kinds.append("cut" if cut else "skip")
         labels.append(f"Cutting out {i + 1}/{n}" if cut else f"Preparing {i + 1}/{n}")
@@ -373,7 +455,10 @@ class RunTracker:
         self._stage_t0: float | None = None
         self._t_end: float | None = None
         self._last_fraction = 0.0
-        self._offset = 1 if self.kinds and self.kinds[0] == "load" else 0
+        self._offset = 0
+        while self._offset < len(self.kinds) and self.kinds[self._offset] == "load":
+            self._offset += 1
+        self._loads_seen = 0
         self.initial_total = sum(self._expected(k) for k in self.kinds)
 
     # -- estimates ---------------------------------------------------------- #
@@ -423,7 +508,13 @@ class RunTracker:
             self.finish()
         elif name == "finishing":
             self.enter(len(self.kinds) - 1)
-        elif done >= 0:
+        elif done < 0:                       # a model is about to load
+            with self._lock:
+                self._loads_seen += 1
+                step = self._loads_seen - 1
+            if step > 0:
+                self.enter(step)
+        else:
             self.enter(self._offset + done)
 
     # -- reading it --------------------------------------------------------- #
@@ -486,8 +577,10 @@ def estimates_for(history: dict, model: str, n_images: int) -> dict:
     }
 
 
-def update_timing(history: dict, model: str, tracker: RunTracker, n_images: int) -> dict:
-    """Blend what this run measured into the history (half old, half new)."""
+def update_timing(history: dict, model: str | None, tracker: RunTracker, n_images: int) -> dict:
+    """Blend what this run measured into the history (half old, half new).
+
+    model=None (a run that mixed models) skips the per-model timings."""
     new = dict(history)
 
     def blend(key: str, observed: float | None) -> None:
@@ -495,8 +588,9 @@ def update_timing(history: dict, model: str, tracker: RunTracker, n_images: int)
             return
         new[key] = (new[key] + observed) / 2 if key in new else observed
 
-    blend(f"load:{model}", tracker.measured("load"))
-    blend(f"cut:{model}", tracker.measured("cut"))
+    if model is not None:
+        blend(f"load:{model}", tracker.measured("load"))
+        blend(f"cut:{model}", tracker.measured("cut"))
     blend("skip", tracker.measured("skip"))
     finish = tracker._durations[-1] if tracker.kinds and tracker.kinds[-1] == "finish" else None
     blend("finish", finish / max(n_images, 1) if finish is not None else None)
@@ -529,15 +623,16 @@ def build_ui():
         return gr.skip() if hasattr(gr, "skip") else gr.update()
 
     with gr.Blocks(title=APP_NAME, **ctor_style) as demo:
-        paths_state = gr.State([])        # loaded image paths, in the order shown
-        last_run = gr.State(None)         # folder of the most recent Process run
+        paths_state = gr.State([])         # loaded image paths, in the order shown
+        last_run = gr.State(None)          # folder of the most recent Process run
         collapsed_state = gr.State(False)  # is the Preprocess step minimized?
+        processed_state = gr.State({})     # {path: settings it was processed with}
 
         gr.Markdown(f"### {APP_NAME}", elem_id="app-title")
 
         # ---- Step 1: Preprocess, in its own bordered frame ------------------------------
         # Later steps get their own frames below this one. Minimizing shrinks this step to
-        # a strip of thumbnails, which is also how it will look once the next step starts.
+        # a strip of thumbnails, which is also how it looks once the next step starts.
         with gr.Column(elem_id="step-preprocess"):
             with gr.Row(elem_id="step-header"):
                 gr.Markdown("#### 1 · Preprocess", elem_id="step-title")
@@ -552,34 +647,56 @@ def build_ui():
                     add_btn = gr.UploadButton("+ Add images", file_count="multiple", file_types=["image"],
                                               size="sm", elem_id="add-btn")
                     clear_btn = gr.Button("Clear", size="sm", elem_id="clear-btn")
-                    model_dd = gr.Dropdown(MODEL_CHOICES, value="isnet-general-use", label="Model", elem_id="model-dd")
-                    res_dd = gr.Dropdown(SIZE_CHOICES, value=512, label="Resolution", elem_id="res-dd")
-                    fill_sl = gr.Slider(50, 100, value=85, step=5, label="Output fill %", elem_id="fill-sl")
 
-                cols, names, ins, angle_dds, outs, badges, remove_btns = [], [], [], [], [], [], []
+                (cols, names, ins, angle_dds, model_dds, res_dds, fill_sls,
+                 proc_btns, outs, badges, remove_btns) = ([] for _ in range(11))
                 with gr.Row(visible=False, elem_id="slots-row") as slots_row:
                     for i in range(MAX_VIEWS):
-                        with gr.Column(visible=False, scale=0, min_width=190, elem_classes=["slot-col"]) as col:
+                        with gr.Column(visible=False, scale=0, min_width=210, elem_classes=["slot-col"]) as col:
                             with gr.Row():
                                 names.append(gr.Markdown("", elem_classes=["slot-name"]))
-                                remove_btns.append(gr.Button("✕", size="sm", min_width=36, elem_id=f"remove-{i}"))
+                                remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=30,
+                                                             elem_id=f"remove-{i}"))
                             ins.append(gr.Image(show_label=False, interactive=False, height=190))
                             angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
                                                          show_label=False, elem_id=f"angle-{i}"))
+                            with gr.Row(elem_classes=["slot-settings"]):
+                                model_dds.append(gr.Dropdown(MODEL_CHOICES, value=DEFAULT_MODEL, label="Model",
+                                                             show_label=False, min_width=60, elem_id=f"model-{i}"))
+                                res_dds.append(gr.Dropdown(SIZE_CHOICES, value=DEFAULT_SIZE, label="Resolution",
+                                                           show_label=False, min_width=60, elem_id=f"res-{i}"))
+                            fill_sls.append(gr.Slider(50, 100, value=DEFAULT_FILL, step=5, label="Fill %",
+                                                      elem_id=f"fill-{i}"))
+                            proc_btns.append(gr.Button("Process", size="sm", elem_id=f"proc-{i}"))
                             outs.append(gr.Image(show_label=False, interactive=False, height=190,
                                                  visible=False, elem_id=f"result-{i}"))
                             badges.append(gr.Markdown("", elem_classes=["slot-badge"], elem_id=f"badge-{i}"))
                         cols.append(col)
 
-                process_btn = gr.Button("Process", variant="primary", visible=False, elem_id="process-btn")
+                process_btn = gr.Button("Process all", variant="primary", visible=False, elem_id="process-btn")
                 progress = gr.HTML("", visible=False, elem_id="progress")
                 status = gr.Markdown("")
                 open_btn = gr.Button("Open folder", size="sm", visible=False, elem_id="open-btn")
+                next_btn = gr.Button("Next  →", variant="primary", visible=False, elem_id="next-btn")
+
+        # ---- Step 2: placeholder until the generation step exists -------------------------
+        with gr.Column(visible=False, elem_id="step-generate") as step2:
+            gr.Markdown("#### 2 · Generate 3D model", elem_id="step2-title")
+            gr.Markdown("Coming soon. This step will turn the processed views into a 3D mesh.")
+
+        with gr.Row(elem_id="footer-row"):
+            quit_btn = gr.Button("Quit", size="sm", scale=0, min_width=90, elem_id="quit-btn")
+        quit_note = gr.Markdown("", elem_id="quit-note")
+
+    settings_sets = [set(model_dds), set(res_dds), set(fill_sls)]
+    angle_set = set(angle_dds)
+    setting_inputs = [*angle_set, *settings_sets[0], *settings_sets[1], *settings_sets[2]]
 
     # Order of every component the load / add / remove / clear handlers update.
-    per_slot = [c for group in zip(cols, names, ins, angle_dds, outs, badges) for c in group]
+    per_slot = [c for group in zip(cols, names, ins, angle_dds, model_dds, res_dds, fill_sls, outs, badges)
+                for c in group]
     all_outputs = [paths_state, drop, toolbar, slots_row, process_btn, progress, status, open_btn,
-                   last_run] + per_slot
+                   next_btn, last_run, processed_state] + per_slot
 
     def to_updates(layout: dict) -> list:
         """Translate layout_for() output into Gradio updates, in all_outputs order."""
@@ -592,7 +709,9 @@ def build_ui():
             gr.HTML(value="", visible=False),
             layout["notice"],
             gr.Button(visible=False),
+            gr.Button(visible=False),
             None,                                   # any change makes the last run's results stale
+            {},
         ]
         for s in layout["slots"]:
             updates += [
@@ -600,35 +719,46 @@ def build_ui():
                 s["name"],
                 gr.Image(value=s["image"]),
                 gr.Dropdown(value=s["angle"]),
+                gr.Dropdown(value=s["model"]),
+                gr.Dropdown(value=s["size"]),
+                gr.Slider(value=s["fill"]),
                 gr.Image(value=None, visible=False),   # results are stale after any change
                 "",
             ]
         return updates
 
-    def current(data) -> tuple[list[str], list[str]]:
+    def current(data) -> tuple[list[str], list[str], list[dict]]:
         paths = list(data[paths_state] or [])
-        return paths, [data[d] for d in angle_dds][: len(paths)]
+        n = len(paths)
+        angles = [data[d] for d in angle_dds][:n]
+        settings = [{"model": data[m], "size": int(data[r]), "fill": float(data[f])}
+                    for m, r, f in zip(model_dds, res_dds, fill_sls)][:n]
+        return paths, angles, settings
 
     def make_add(source):
         def add(data):
-            paths, angles = current(data)
+            paths, angles, settings = current(data)
+            before = len(paths)
             new = [path_of(f) for f in (data[source] or [])]
             paths, angles, notice = add_images(paths, angles, new)
-            return to_updates(layout_for(paths, angles, notice))
+            settings += [default_settings() for _ in range(len(paths) - before)]
+            return to_updates(layout_for(paths, angles, notice, settings))
         return add
 
     def make_remove(i):
         def remove(data):
-            paths, angles = current(data)
+            paths, angles, settings = current(data)
             paths, angles = remove_image(paths, angles, i)
-            return to_updates(layout_for(paths, angles))
+            return to_updates(layout_for(paths, angles, "", remove_setting(settings, i)))
         return remove
 
     def clear():
         return to_updates(layout_for([], []))
 
-    # Outputs of the Process button: progress, status, Open folder, last run, then (result, badge) per slot.
-    proc_outputs = [progress, status, open_btn, last_run] + [c for pair in zip(outs, badges) for c in pair]
+    # Outputs of the Process buttons: progress, status, Open folder, Next, last run,
+    # processed, then (result, badge) per slot.
+    proc_outputs = [progress, status, open_btn, next_btn, last_run, processed_state] + \
+        [c for pair in zip(outs, badges) for c in pair]
 
     def blank_slots():
         out = []
@@ -638,74 +768,100 @@ def build_ui():
 
     def cleared_run(progress_value: str = "", status_text: str = "", show_progress: bool = False):
         return [gr.HTML(value=progress_value, visible=show_progress), status_text,
-                gr.Button(visible=False), None] + blank_slots()
+                gr.Button(visible=False), gr.Button(visible=False), None, {}] + blank_slots()
 
-    def tick(tracker):
-        """An update that only moves the progress bar."""
+    def tick(tracker=None, html_value: str | None = None, status_text=None):
+        """An update that only moves the progress bar (and optionally the status line)."""
         out = [skip() for _ in proc_outputs]
-        out[0] = gr.HTML(value=progress_html(tracker.snapshot()), visible=True)
+        value = html_value if html_value is not None else progress_html(tracker.snapshot())
+        out[0] = gr.HTML(value=value, visible=bool(value))
+        if status_text is not None:
+            out[1] = status_text
         return out
 
-    def process(data):
-        paths, angles = current(data)
-        if not paths:
-            yield cleared_run()
-            return
-        model, size = data[model_dd], int(data[res_dd])
-        fill = float(data[fill_sl]) / 100
+    def make_process(target):
+        """Handler for "Process all" (target None) or one card's own Process button."""
+        def process(data):
+            paths, angles, settings = current(data)
+            done_prev = dict(data[processed_state] or {})
+            if not paths or (target is not None and target >= len(paths)):
+                yield cleared_run()
+                return
+            include, run_settings, _ = plan_run(paths, settings, done_prev, target)
+            inc_paths = [paths[i] for i in include]
+            inc_angles = [angles[i] for i in include]
+            models = [st["model"] for st in run_settings]
 
-        # Plan the run so the bar can show an estimate from the start.
-        flags = [pp.needs_cutout(p) for p in paths]
-        order = pp.angle_order(angles)
-        kinds, labels = plan_stages([flags[i] for i in order], model_cold=not pp.session_loaded(model))
-        history = load_timing()
-        tracker = RunTracker(kinds, estimates_for(history, model, len(paths)), labels)
+            # Plan the run so the bar can show an estimate from the start.
+            flags = [pp.needs_cutout(p) and not pp.cutout_cached(CUTOUTS, p, True, m)
+                     for p, m in zip(inc_paths, models)]
+            order = pp.angle_order(inc_angles)
+            cold = len({m for m, f in zip(models, flags) if f and not pp.session_loaded(m)})
+            kinds, labels = plan_stages([flags[i] for i in order], model_cold=cold)
+            cut_models = {m for m, f in zip(models, flags) if f}
+            timing_model = next(iter(cut_models)) if len(cut_models) == 1 else (None if cut_models else models[0])
+            history = load_timing()
+            tracker = RunTracker(kinds, estimates_for(history, timing_model or models[0], len(include)), labels)
 
-        box: dict = {}
+            box: dict = {}
 
-        def work():
-            try:
-                box["result"] = process_files(
-                    paths, angles=angles, views=True, size=size, fg_ratio=fill, model=model,
-                    cut_flags=flags, on_progress=tracker.on_progress,
-                )
-            except BaseException as exc:   # reported to the user below, never lost in the thread
-                box["error"] = exc
+            def work():
+                try:
+                    box["result"] = process_files(
+                        inc_paths, angles=inc_angles, views=True, settings=run_settings,
+                        cut_flags=flags, on_progress=tracker.on_progress, cache=CUTOUTS,
+                    )
+                except BaseException as exc:   # reported to the user below, never lost in the thread
+                    box["error"] = exc
 
-        worker = threading.Thread(target=work, daemon=True)
-        tracker.start()
-        worker.start()
-        yield cleared_run(progress_html(tracker.snapshot()), show_progress=True)   # clears old results too
-
-        while worker.is_alive():
-            worker.join(timeout=POLL_SECONDS)
-            if worker.is_alive():
-                yield tick(tracker)
-        tracker.finish()
-
-        if "error" in box:
-            exc = box["error"]
-            msg = str(exc) if isinstance(exc, (ImportError, ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
-            yield cleared_run(status_text=f"⚠ {msg}")
-            return
-
-        result = box["result"]
-        if result["items"]:
-            save_timing(update_timing(history, model, tracker, len(paths)))
-
-        out = [
-            gr.HTML(value=progress_html(tracker.snapshot()), visible=bool(result["items"])),
-            status_for(result, angles),
-            gr.Button(visible=bool(result["items"])),
-            str(result["run_dir"]) if result["items"] else None,
-        ]
-        for i in range(MAX_VIEWS):
-            item = result["slots"][i] if i < len(paths) else None
-            if item is not None:
-                out += [gr.Image(value=item.rgb, visible=True), badge_for(item.info)]
+            worker = threading.Thread(target=work, daemon=True)
+            tracker.start()
+            worker.start()
+            if target is None:
+                yield cleared_run(progress_html(tracker.snapshot()), show_progress=True)   # clears old results too
             else:
-                out += [gr.Image(value=None, visible=False), "⚠ failed" if i < len(paths) else ""]
-        yield out
+                yield tick(tracker)                                                        # other results stay
+
+            while worker.is_alive():
+                worker.join(timeout=POLL_SECONDS)
+                if worker.is_alive():
+                    yield tick(tracker)
+            tracker.finish()
+
+            if "error" in box:
+                exc = box["error"]
+                msg = str(exc) if isinstance(exc, (ImportError, ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
+                if target is None:
+                    yield cleared_run(status_text=f"⚠ {msg}")
+                else:
+                    yield tick(html_value="", status_text=f"⚠ {msg}")
+                return
+
+            result = box["result"]
+            ok = [result["slots"][k] is not None for k in range(len(include))]
+            done = merge_done(done_prev, target, paths, include, run_settings, ok)
+            if result["items"]:
+                save_timing(update_timing(history, timing_model, tracker, len(include)))
+
+            out = [
+                gr.HTML(value=progress_html(tracker.snapshot()), visible=bool(result["items"])),
+                status_for(result, inc_angles),
+                gr.Button(visible=bool(done)),
+                gr.Button(visible=bool(done)),
+                str(result["run_dir"]) if result["items"] else (None if target is None else skip()),
+                done,
+            ]
+            for i in range(MAX_VIEWS):
+                if i in include:
+                    item = result["slots"][include.index(i)]
+                    if item is not None:
+                        out += [gr.Image(value=item.rgb, visible=True), badge_for(item.info)]
+                    else:
+                        out += [gr.Image(value=None, visible=False), "⚠ failed"]
+                else:
+                    out += [gr.Image(value=None, visible=False), ""]
+            yield out
+        return process
 
     def toggle_collapse(collapsed, run_dir):
         """Minimize the Preprocess step to a strip of result thumbnails, or expand it again."""
@@ -717,28 +873,50 @@ def build_ui():
             gr.Button(value="Expand" if collapsed else "Minimize"),
         ]
 
+    def go_next(run_dir):
+        """Minimize Preprocess and open the next step."""
+        return [
+            True,
+            gr.Column(visible=False),
+            gr.HTML(value=mini_html(run_dir), visible=True),
+            gr.Button(value="Expand"),
+            gr.Column(visible=True),
+        ]
+
+    def quit_app():
+        shutdown()
+        return "**Meshsmith has stopped.** You can close this tab."
+
     # Events must be attached while the Blocks context is open, so re-enter it.
-    angle_set = set(angle_dds)
+    # Only one run at a time: two runs at once would fight over the same models.
+    queue_args = {"show_progress": "hidden", "concurrency_limit": 1, "concurrency_id": "process"}
+    proc_inputs = {paths_state, processed_state, *setting_inputs}
     with demo:
-        drop.upload(make_add(drop), {drop, paths_state, *angle_set}, all_outputs)
-        add_btn.upload(make_add(add_btn), {add_btn, paths_state, *angle_set}, all_outputs)
+        drop.upload(make_add(drop), {drop, paths_state, *setting_inputs}, all_outputs)
+        add_btn.upload(make_add(add_btn), {add_btn, paths_state, *setting_inputs}, all_outputs)
         for i, btn in enumerate(remove_btns):
-            btn.click(make_remove(i), {paths_state, *angle_set}, all_outputs)
+            btn.click(make_remove(i), {paths_state, *setting_inputs}, all_outputs)
         clear_btn.click(clear, None, all_outputs)
-        process_btn.click(process, {paths_state, model_dd, res_dd, fill_sl, *angle_set}, proc_outputs,
-                          show_progress="hidden")
+        process_btn.click(make_process(None), proc_inputs, proc_outputs, **queue_args)
+        for i, btn in enumerate(proc_btns):
+            btn.click(make_process(i), proc_inputs, proc_outputs, **queue_args)
         open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
         collapse_btn.click(toggle_collapse, [collapsed_state, last_run], [collapsed_state, body, mini, collapse_btn])
+        next_btn.click(go_next, [last_run], [collapsed_state, body, mini, collapse_btn, step2])
+        quit_btn.click(quit_app, None, [quit_note])
 
     return demo, launch_style
 
 
 def main() -> int:
+    print(f"Starting {APP_NAME}... (the first start can take a little while while libraries load)", flush=True)
     try:
         demo, launch_style = build_ui()
     except ImportError:
         print("Gradio is not installed. Run: pip install gradio", file=sys.stderr)
         return 1
+    print("Ready. Your browser should open on its own; if not, open the address shown below.", flush=True)
+    print("To stop the app: click Quit in the page, or press Ctrl+C in this window.", flush=True)
     # allowed_paths lets the UI read images from the project folder no matter where
     # the script was started from.
     demo.queue().launch(inbrowser=True, allowed_paths=[str(pp.PROJECT_DIR)], **launch_style)

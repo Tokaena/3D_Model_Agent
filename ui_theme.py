@@ -30,20 +30,11 @@ TOOLTIPS: dict[str, str] = {
     "drop-zone": "Drop photos of ONE character here (front, side, back...), or click to pick files. Up to 8.",
     "add-btn": "Add more photos of the same character.",
     "clear-btn": "Remove all photos and start over.",
-    "model-dd": (
-        "Background removal model. General suits most art. Anime is for drawn or cartoon "
-        "characters. Quality gives the cleanest edges but is slower. A model downloads "
-        "(about 170 MB) the first time it is used."
-    ),
-    "res-dd": "Width and height of each result, in pixels. 512 suits most image-to-3D models.",
-    "fill-sl": (
-        "How much of each RESULT image the character takes up; the rest is empty margin. "
-        "It is the same for every image and has nothing to do with how your photos were "
-        "framed. 85% suits most 3D models."
-    ),
     "collapse-btn": "Shrink this step to a strip of previews, or open it up again.",
     "mini-preview": "Previews of the latest results.",
-    "process-btn": "Cut out the backgrounds and size every view to the same character height.",
+    "process-btn": "Process every photo with its own settings and size the views to the same character height.",
+    "next-btn": "Done here: minimize this step and go on to the next one.",
+    "quit-btn": "Stop Meshsmith. The program ends; you can close this tab afterwards.",
     "open-btn": "Open the folder with the saved results.",
     "progress": (
         "Time so far, and the estimated total. The estimate sharpens as the run goes and "
@@ -56,6 +47,22 @@ for _i in range(SLOTS):
         "side. Used to order the views and to warn about a missing front."
     )
     TOOLTIPS[f"remove-{_i}"] = "Remove this photo."
+    TOOLTIPS[f"model-{_i}"] = (
+        "Background removal model for this photo. General suits most art. Anime is for drawn "
+        "or cartoon characters. Quality gives the cleanest edges but is slower. A model "
+        "downloads (about 170 MB) the first time it is used."
+    )
+    TOOLTIPS[f"res-{_i}"] = "Width and height of this photo's result, in pixels. 512 suits most image-to-3D models."
+    TOOLTIPS[f"fill-{_i}"] = (
+        "How much of this photo's RESULT the character takes up; the rest is empty margin. "
+        "It has nothing to do with how the photo was framed. If you give photos different "
+        "values, the one with the lowest value gets a proportionally smaller character. "
+        "85% suits most 3D models."
+    )
+    TOOLTIPS[f"proc-{_i}"] = (
+        "Process only this photo, with its own settings. The other photos keep their results "
+        "(their size is re-matched to this one). Handy for redoing a single photo."
+    )
     TOOLTIPS[f"result-{_i}"] = "Result: cut out and framed, on the gray background the 3D model will see."
     TOOLTIPS[f"badge-{_i}"] = (
         "Percent of the original photo the character fills. "
@@ -74,6 +81,7 @@ OPTION_TIPS: dict[str, str] = {
     "General": "Works for most art styles. Recommended.",
     "Anime": "For drawn, cartoon or anime characters.",
     "Quality": "Cleanest edges, but slower. Downloads a larger model the first time.",
+    "512 px": "Suits most image-to-3D models.",
 }
 
 
@@ -203,7 +211,7 @@ body {
 }
 
 /* Step frame: one bordered section per pipeline step (Preprocess is step 1) */
-#step-preprocess {
+#step-preprocess, #step-generate {
   border: 3px solid #7a4b1e !important;
   border-radius: 18px !important;
   background: rgba(255, 246, 220, .6) !important;
@@ -212,7 +220,7 @@ body {
   gap: 10px !important;
 }
 #step-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; }
-#step-title, #step-title * {
+#step-title, #step-title *, #step2-title, #step2-title * {
   margin: 0 !important;
   padding: 0 !important;
   background: transparent !important;
@@ -279,21 +287,30 @@ body {
 /* Preview row: fixed-width cards that hug their image, centered, wrapping if needed */
 #slots-row { gap: 14px !important; justify-content: center !important; flex-wrap: wrap !important; }
 .slot-col {
-  flex: 0 0 190px !important;
-  width: 190px !important;
-  min-width: 190px !important;
-  max-width: 190px !important;
+  flex: 0 0 210px !important;
+  width: 210px !important;
+  min-width: 210px !important;
+  max-width: 210px !important;
   gap: 6px !important;
 }
 .slot-col img { object-fit: contain !important; }
+.slot-name { flex: 1 1 auto !important; min-width: 0 !important; }
 .slot-name p {
   margin: 0 !important;
   font-weight: 600;
-  font-size: .9rem;
+  font-size: .8rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Small remove button, so the filename gets the room */
+.slot-col button[id^="remove-"] { flex: 0 0 30px !important; width: 30px !important; min-width: 30px !important; max-width: 30px !important; padding: 2px 0 !important; }
+.slot-settings { gap: 6px !important; flex-wrap: nowrap !important; }
+.slot-settings > * { min-width: 0 !important; }
+.slot-col button[id^="proc-"] { width: 100% !important; }
+#next-btn, #quit-btn { align-self: center !important; }
+#next-btn { width: 200px !important; max-width: 100% !important; }
+#quit-note p { text-align: center; font-weight: 600; }
 .slot-badge p { margin: 0 !important; text-align: center; font-weight: 600; font-size: .85rem; }
 
 /* Progress: an EXP-gauge */

@@ -361,28 +361,64 @@ def _load(item) -> tuple[str, Image.Image]:
         return str(path), img.convert("RGBA")
 
 
+CUTOUT_CACHE_MAX = 32   # background-removal results kept for reuse
+
+
+def _per_image(value, n: int, what: str) -> list:
+    """One setting for every image, or a list with one entry per image."""
+    if isinstance(value, (list, tuple)):
+        if len(value) != n:
+            raise ValueError(f"{what}: expected {n} values, got {len(value)}")
+        return list(value)
+    return [value] * n
+
+
+def cutout_key(item, remove_bg: bool, model: str):
+    """Cache key for the background removal of an image file, or None for non-files.
+
+    Changes when the file is edited or when the model changes.
+    """
+    if isinstance(item, Image.Image):
+        return None
+    try:
+        path = Path(item)
+        st = path.stat()
+        return (str(path.resolve()), st.st_mtime_ns, st.st_size, bool(remove_bg), model)
+    except OSError:
+        return None
+
+
+def cutout_cached(cache: dict | None, item, remove_bg: bool, model: str) -> bool:
+    """True if preprocess_images would reuse a stored cutout for this image and model."""
+    key = cutout_key(item, remove_bg, model)
+    return cache is not None and key is not None and key in cache
+
+
 def preprocess_images(
     images: Sequence,
     out_dir: str | Path | None = None,
-    size: int = 512,
-    fg_ratio: float = 0.85,
+    size: int | Sequence[int] = 512,
+    fg_ratio: float | Sequence[float] = 0.85,
     bg_color: tuple[int, int, int] = DEFAULT_BG_COLOR,
     remove_bg: bool = True,
     consistent: bool = True,
     align: str | None = None,
     bg_remover: Callable[[Image.Image], Image.Image] | None = None,
-    rembg_model: str = "isnet-general-use",
+    rembg_model: str | Sequence[str] = "isnet-general-use",
     number_outputs: bool = True,
     angles: Sequence[str | None] | None = None,
     match: str = "height",
     progress: Callable[[int, int, str], None] | None = None,
+    cutout_cache: dict | None = None,
 ) -> list[PreprocessResult]:
     """Preprocess one or more images of a character.
 
     images:      list of file paths and/or PIL images. A single view is a list of one.
     out_dir:     if given, saves <name>_rgba.png and <name>_rgb.png there.
-    size:        output canvas is size x size pixels.
-    fg_ratio:    the subject's largest dimension fills this fraction of the canvas.
+    size:        output canvas is size x size pixels. A list gives one size per image.
+    fg_ratio:    the subject's largest dimension fills this fraction of the canvas. A list
+                 gives one value per image; with several views a lower value makes that
+                 view's character proportionally smaller than the one with the highest value.
     bg_color:    background color for the RGB version.
     remove_bg:   False skips background removal (use when images are already cut out
                  or you only want cropping and framing).
@@ -398,7 +434,11 @@ def preprocess_images(
                  up), "center" for a single image.
     bg_remover:  optional function(RGB PIL image) -> RGBA PIL image. Replaces rembg;
                  useful for swapping in another model or for testing.
-    rembg_model: rembg model name, used when bg_remover is not given.
+    rembg_model: rembg model name, used when bg_remover is not given. A list gives one
+                 model per image.
+    cutout_cache: optional dict. Background removal is the slow part, so its result for
+                 each image file is kept here and reused when the same file is processed
+                 again with the same model (see cutout_key / cutout_cached).
     number_outputs: prefix saved files with 01_, 02_, ... to keep view order. Turn off
                  when processing unrelated images one by one.
     angles:      optional camera angle for each image, one of "front", "left", "back",
@@ -412,7 +452,11 @@ def preprocess_images(
     images = list(images)
     if not images:
         raise ValueError("No images given.")
-    if not 0.1 <= fg_ratio <= 1.0:
+    n_img = len(images)
+    sizes = _per_image(size, n_img, "size")
+    ratios = [float(r) for r in _per_image(fg_ratio, n_img, "fg_ratio")]
+    models = _per_image(rembg_model, n_img, "rembg_model")
+    if any(not 0.1 <= r <= 1.0 for r in ratios):
         raise ValueError("fg_ratio must be between 0.1 and 1.0")
     if align is None:
         align = "bottom" if len(images) > 1 else "center"
@@ -430,6 +474,13 @@ def preprocess_images(
     for n, item in enumerate(images):
         if progress is not None:
             progress(n, len(images), Path(item).name if isinstance(item, (str, Path)) else f"image {n + 1}")
+        key = None if bg_remover is not None else cutout_key(item, remove_bg, models[n])
+        if cutout_cache is not None and key is not None and key in cutout_cache:
+            label, crop, cached_info = cutout_cache[key]
+            cropped.append(crop)
+            labels.append(label)
+            infos.append({**cached_info, "warnings": list(cached_info["warnings"])})
+            continue
         label, img = _load(item)
         info: dict = {"source": label, "input_size": img.size, "warnings": []}
 
@@ -439,7 +490,7 @@ def preprocess_images(
             if bg_remover is not None:
                 img = bg_remover(img.convert("RGB")).convert("RGBA")
             else:
-                img = remove_background(img, rembg_model)
+                img = remove_background(img, models[n])
             info["background"] = "removed"
         else:
             info["background"] = "not removed (remove_bg=False)"
@@ -478,6 +529,10 @@ def preprocess_images(
         cropped.append(crop)
         labels.append(label)
         infos.append(info)
+        if cutout_cache is not None and key is not None:
+            cutout_cache[key] = (label, crop, {**info, "warnings": list(info["warnings"])})
+            while len(cutout_cache) > CUTOUT_CACHE_MAX:
+                cutout_cache.pop(next(iter(cutout_cache)))
 
     if progress is not None:
         progress(len(images), len(images), "finishing")
@@ -490,30 +545,33 @@ def preprocess_images(
         _check_angles(angle_list, infos)
 
     # Pass 2: choose scale(s) and frame.
-    target = fg_ratio * size
+    targets = [r * sz for r, sz in zip(ratios, sizes)]
     if consistent and len(cropped) > 1 and match == "height":
         # A standing character is the same height from every side, so scale each view
-        # until its subject has the same height. This works even when the photos have
-        # different resolutions or were taken at different distances. The view with
-        # the widest subject (relative to its height) decides how big that height can be.
+        # until its subject has the same height (as a fraction of its canvas). This works
+        # even when the photos have different resolutions or were taken at different
+        # distances. The view with the widest subject (relative to its height) decides how
+        # big that height can be. A view with a lower fill value is made proportionally
+        # smaller than the view with the highest one; with equal values all heights match.
         side_views = [i for i, a in enumerate(angle_list) if a != "top"]
         if not side_views:  # only top views: no shared height, frame each on its own
             side_views = list(range(len(cropped)))
         widest_ratio = max(cropped[i].width / cropped[i].height for i in side_views)
-        common_height = target / max(1.0, widest_ratio)
-        scales = [common_height / c.height for c in cropped]
+        top_fill = max(ratios[i] for i in side_views)
+        base = top_fill / max(1.0, widest_ratio)       # character height / canvas, for the top fill value
+        scales = [base * (ratios[i] / top_fill) * sizes[i] / c.height for i, c in enumerate(cropped)]
         # A top view shows depth and width, not height, so it borrows the average
         # scale of the other views instead of being forced to the same height.
         if len(side_views) < len(cropped):
-            avg = sum(scales[i] for i in side_views) / len(side_views)
+            avg = sum(scales[i] / sizes[i] for i in side_views) / len(side_views)
             for i in range(len(cropped)):
                 if i not in side_views:
-                    scales[i] = min(avg, target / max(cropped[i].size))
+                    scales[i] = min(avg * sizes[i], targets[i] / max(cropped[i].size))
     elif consistent and len(cropped) > 1:
         # match="pixels": one shared scale in raw pixels. Only right when every photo
         # has the same resolution and the character is the same distance from the camera.
         biggest = max(max(c.size) for c in cropped)
-        scales = [target / biggest] * len(cropped)
+        scales = [t / biggest for t in targets]
         heights = [c.height for c in cropped]
         if max(heights) > 0 and min(heights) / max(heights) < 0.6:
             for info in infos:
@@ -522,18 +580,18 @@ def preprocess_images(
                     "pose and camera distance"
                 )
     else:
-        scales = [target / max(c.size) for c in cropped]
+        scales = [t / max(c.size) for t, c in zip(targets, cropped)]
 
     out_path = Path(out_dir) if out_dir is not None else None
     if out_path is not None:
         out_path.mkdir(parents=True, exist_ok=True)
 
-    # Shared baseline for "bottom" alignment: the same margin a full-height subject
-    # would have, so the tallest view is vertically centered and the rest sit on its feet.
-    baseline_margin = round((size - target) / 2)
-
     results: list[PreprocessResult] = []
     for i, (crop, scale, label, info) in enumerate(zip(cropped, scales, labels, infos)):
+        size = sizes[i]
+        # Shared baseline for "bottom" alignment: the same margin a full-height subject
+        # would have, so the tallest view is vertically centered and the rest sit on its feet.
+        baseline_margin = round((size - targets[i]) / 2)
         rgba = frame_subject(crop, scale, size, align=align, baseline_margin=baseline_margin)
         rgb = composite_on_color(rgba, bg_color)
         info["scale"] = round(float(scale), 4)
