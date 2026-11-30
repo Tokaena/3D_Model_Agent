@@ -373,7 +373,7 @@ def process_files(
     return {"run_dir": run_dir, "items": items, "slots": slots, "errors": errors}
 
 
-def shutdown(delay: float = 0.6, exit_fn: Callable[[int], None] = os._exit) -> threading.Timer:
+def shutdown(delay: float = 1.2, exit_fn: Callable[[int], None] = os._exit) -> threading.Timer:
     """Stop the program shortly from now (long enough for the page to receive its reply)."""
     timer = threading.Timer(delay, exit_fn, args=(0,))
     timer.daemon = True
@@ -652,8 +652,8 @@ def build_ui():
                  proc_btns, outs, badges, remove_btns) = ([] for _ in range(11))
                 with gr.Row(visible=False, elem_id="slots-row") as slots_row:
                     for i in range(MAX_VIEWS):
-                        with gr.Column(visible=False, scale=0, min_width=210, elem_classes=["slot-col"]) as col:
-                            with gr.Row():
+                        with gr.Column(visible=False, scale=0, min_width=240, elem_classes=["slot-col"]) as col:
+                            with gr.Row(elem_classes=["name-row"]):
                                 names.append(gr.Markdown("", elem_classes=["slot-name"]))
                                 remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=30,
                                                              elem_id=f"remove-{i}"))
@@ -684,9 +684,10 @@ def build_ui():
             gr.Markdown("#### 2 · Generate 3D model", elem_id="step2-title")
             gr.Markdown("Coming soon. This step will turn the processed views into a 3D mesh.")
 
+        # Fixed to the top-right corner by the CSS; the script moves Gradio's own footer links in here.
         with gr.Row(elem_id="footer-row"):
             quit_btn = gr.Button("Quit", size="sm", scale=0, min_width=90, elem_id="quit-btn")
-        quit_note = gr.Markdown("", elem_id="quit-note")
+            quit_note = gr.Markdown("", elem_id="quit-note")
 
     settings_sets = [set(model_dds), set(res_dds), set(fill_sls)]
     angle_set = set(angle_dds)
@@ -903,7 +904,9 @@ def build_ui():
         open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
         collapse_btn.click(toggle_collapse, [collapsed_state, last_run], [collapsed_state, body, mini, collapse_btn])
         next_btn.click(go_next, [last_run], [collapsed_state, body, mini, collapse_btn, step2])
-        quit_btn.click(quit_app, None, [quit_note])
+        # The script closes the tab shortly afterwards. Browsers only allow that for tabs a script
+        # opened, so it may be refused; the message then stays on the page.
+        quit_btn.click(quit_app, None, [quit_note], js="() => { setTimeout(() => window.close(), 900); }")
 
     return demo, launch_style
 

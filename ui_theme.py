@@ -102,7 +102,16 @@ def js() -> str:
   new MutationObserver(forceLight).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   new MutationObserver(forceLight).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
 
+  // Gradio's footer (Use via API, Built with Gradio, Settings...) sits at the page bottom;
+  // move it into our top-right bar next to Quit. If it is not found, it just stays put.
+  const moveFooter = () => {
+    const bar = document.getElementById('footer-row');
+    const foot = document.querySelector('footer');
+    if (bar && foot && foot.parentElement !== bar) bar.appendChild(foot);
+  };
+
   const apply = () => {
+    moveFooter();
     for (const [id, text] of Object.entries(tips)) {
       const el = document.getElementById(id);
       if (el && el.title !== text) el.title = text;
@@ -287,13 +296,16 @@ body {
 /* Preview row: fixed-width cards that hug their image, centered, wrapping if needed */
 #slots-row { gap: 14px !important; justify-content: center !important; flex-wrap: wrap !important; }
 .slot-col {
-  flex: 0 0 210px !important;
-  width: 210px !important;
-  min-width: 210px !important;
-  max-width: 210px !important;
+  flex: 0 0 240px !important;
+  width: 240px !important;
+  min-width: 240px !important;
+  max-width: 240px !important;
   gap: 6px !important;
 }
 .slot-col img { object-fit: contain !important; }
+/* Filename and remove button always share one row */
+.name-row { display: flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; }
+.name-row > * { min-width: 0 !important; }
 .slot-name { flex: 1 1 auto !important; min-width: 0 !important; }
 .slot-name p {
   margin: 0 !important;
@@ -307,10 +319,44 @@ body {
 .slot-col button[id^="remove-"] { flex: 0 0 30px !important; width: 30px !important; min-width: 30px !important; max-width: 30px !important; padding: 2px 0 !important; }
 .slot-settings { gap: 6px !important; flex-wrap: nowrap !important; }
 .slot-settings > * { min-width: 0 !important; }
+.slot-settings > :first-child { flex: 11 1 0 !important; }
+.slot-settings > :last-child { flex: 9 1 0 !important; }
+/* Leave room on the right for the dropdown arrow so it does not cover the text */
+.slot-settings input, .slot-settings .wrap-inner, .slot-settings [role="listbox"] {
+  padding-left: 8px !important;
+  padding-right: 30px !important;
+  font-size: .85rem !important;
+  text-overflow: clip !important;
+}
+.slot-settings .block { padding: 4px !important; }
 .slot-col button[id^="proc-"] { width: 100% !important; }
-#next-btn, #quit-btn { align-self: center !important; }
+#next-btn { align-self: center !important; }
+
+/* Top-right bar: Quit plus Gradio's own footer links (moved here by the script) */
+.gradio-container.gradio-container { padding-top: 56px !important; }
+#footer-row {
+  position: fixed !important;
+  margin: 0 !important;
+  top: 8px;
+  right: 14px;
+  z-index: 1000;
+  width: auto !important;
+  max-width: calc(100vw - 28px);
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 10px !important;
+  background: rgba(255, 246, 220, .92) !important;
+  border: 3px solid #7a4b1e !important;
+  border-radius: 14px !important;
+  box-shadow: 0 3px 0 #c89b5c !important;
+  padding: 4px 10px !important;
+}
+#footer-row > * { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
+#footer-row footer { position: static !important; margin: 0 !important; padding: 0 !important; display: flex !important; gap: 8px !important; align-items: center !important; flex-wrap: nowrap !important; white-space: nowrap; font-size: .8rem; color: #4a2c0f !important; }
+#footer-row footer * { color: #4a2c0f !important; font-size: .8rem !important; }
+#footer-row #quit-btn { margin: 0 !important; }
+#quit-note, #quit-note p { margin: 0 !important; padding: 0 !important; background: transparent !important; border: none !important; box-shadow: none !important; font-weight: 600; white-space: nowrap; }
 #next-btn { width: 200px !important; max-width: 100% !important; }
-#quit-note p { text-align: center; font-weight: 600; }
 .slot-badge p { margin: 0 !important; text-align: center; font-weight: 600; font-size: .85rem; }
 
 /* Progress: an EXP-gauge */
