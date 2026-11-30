@@ -194,9 +194,9 @@ body {
   --button-primary-background-fill-hover: linear-gradient(#e6801e, #c85a10);
   --button-primary-text-color: #ffffff;
   --button-primary-border-color: #7a4b1e;
-  --button-secondary-background-fill: linear-gradient(#fffdf5, #ffe9b8);
-  --button-secondary-background-fill-hover: linear-gradient(#ffffff, #fff0cc);
-  --button-secondary-text-color: #4a2c0f;
+  --button-secondary-background-fill: linear-gradient(#d9710f, #b84a06);
+  --button-secondary-background-fill-hover: linear-gradient(#e6801e, #c85a10);
+  --button-secondary-text-color: #ffffff;
   --button-secondary-border-color: #7a4b1e;
   --shadow-drop: 0 2px 0 #c89b5c;
 }
@@ -273,15 +273,11 @@ body {
   box-shadow: 0 3px 0 #b8691a !important;
   transition: transform .06s ease, filter .12s ease;
 }
-.gradio-container button.primary {
+.gradio-container button.primary,
+.gradio-container button.secondary {
   background: linear-gradient(#d9710f, #b84a06) !important;
   color: #fff !important;
   text-shadow: -1px -1px 0 #7a4b1e, 1px -1px 0 #7a4b1e, -1px 1px 0 #7a4b1e, 1px 1px 0 #7a4b1e;
-}
-.gradio-container button.secondary {
-  background: linear-gradient(#fffdf5, #ffe9b8) !important;
-  color: #4a2c0f !important;
-  box-shadow: 0 3px 0 #c89b5c !important;
 }
 
 /* Settings row and the main buttons sit centered, like the preview cards */
@@ -317,17 +313,9 @@ body {
 }
 /* Small remove button, so the filename gets the room */
 .slot-col button[id^="remove-"] { flex: 0 0 30px !important; width: 30px !important; min-width: 30px !important; max-width: 30px !important; padding: 2px 0 !important; }
-.slot-settings { gap: 6px !important; flex-wrap: nowrap !important; }
-.slot-settings > * { min-width: 0 !important; }
-.slot-settings > :first-child { flex: 11 1 0 !important; }
-.slot-settings > :last-child { flex: 9 1 0 !important; }
-/* Leave room on the right for the dropdown arrow so it does not cover the text */
-.slot-settings input, .slot-settings .wrap-inner, .slot-settings [role="listbox"] {
-  padding-left: 8px !important;
-  padding-right: 30px !important;
-  font-size: .85rem !important;
-  text-overflow: clip !important;
-}
+.slot-settings { gap: 6px !important; flex-direction: column !important; flex-wrap: nowrap !important; }
+.slot-settings > * { min-width: 0 !important; width: 100% !important; flex: 0 0 auto !important; }
+.slot-settings input { min-width: 0 !important; font-size: .9rem !important; text-overflow: clip !important; }
 .slot-settings .block { padding: 4px !important; }
 .slot-col button[id^="proc-"] { width: 100% !important; }
 #next-btn { align-self: center !important; }
