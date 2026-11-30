@@ -315,8 +315,15 @@ body {
 .slot-col button[id^="remove-"] { flex: 0 0 30px !important; width: 30px !important; min-width: 30px !important; max-width: 30px !important; padding: 2px 0 !important; }
 .slot-settings { gap: 6px !important; flex-direction: column !important; flex-wrap: nowrap !important; }
 .slot-settings > * { min-width: 0 !important; width: 100% !important; flex: 0 0 auto !important; }
+.slot-settings { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
 .slot-settings input { min-width: 0 !important; font-size: .9rem !important; text-overflow: clip !important; }
 .slot-settings .block { padding: 4px !important; }
+/* "Model [ dropdown ]" rows: label on the left, dropdown filling the rest, right-aligned */
+.setting-row { display: flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 8px !important; }
+.setting-row > * { min-width: 0 !important; }
+.setting-label { flex: 0 0 82px !important; width: 82px !important; }
+.setting-label p { margin: 0 !important; font-weight: 600; font-size: .85rem; white-space: nowrap; }
+.setting-row > :last-child { flex: 1 1 auto !important; width: auto !important; }
 .slot-col button[id^="proc-"] { width: 100% !important; }
 #next-btn { align-self: center !important; }
 

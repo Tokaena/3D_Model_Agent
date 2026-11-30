@@ -660,11 +660,15 @@ def build_ui():
                             ins.append(gr.Image(show_label=False, interactive=False, height=190))
                             angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
                                                          show_label=False, elem_id=f"angle-{i}"))
-                            with gr.Row(elem_classes=["slot-settings"]):
-                                model_dds.append(gr.Dropdown(MODEL_CHOICES, value=DEFAULT_MODEL, label="Model",
-                                                             show_label=False, min_width=60, elem_id=f"model-{i}"))
-                                res_dds.append(gr.Dropdown(SIZE_CHOICES, value=DEFAULT_SIZE, label="Resolution",
-                                                           show_label=False, min_width=60, elem_id=f"res-{i}"))
+                            with gr.Column(elem_classes=["slot-settings"]):
+                                with gr.Row(elem_classes=["setting-row"]):
+                                    gr.Markdown("Model", elem_classes=["setting-label"])
+                                    model_dds.append(gr.Dropdown(MODEL_CHOICES, value=DEFAULT_MODEL, label="Model",
+                                                                 show_label=False, min_width=60, elem_id=f"model-{i}"))
+                                with gr.Row(elem_classes=["setting-row"]):
+                                    gr.Markdown("Resolution", elem_classes=["setting-label"])
+                                    res_dds.append(gr.Dropdown(SIZE_CHOICES, value=DEFAULT_SIZE, label="Resolution",
+                                                               show_label=False, min_width=60, elem_id=f"res-{i}"))
                             fill_sls.append(gr.Slider(50, 100, value=DEFAULT_FILL, step=5, label="Fill %",
                                                       elem_id=f"fill-{i}"))
                             proc_btns.append(gr.Button("Process", size="sm", elem_id=f"proc-{i}"))
