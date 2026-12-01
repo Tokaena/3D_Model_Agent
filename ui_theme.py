@@ -324,7 +324,15 @@ body {
   padding: 6px 8px !important;
 }
 /* The dropdowns keep the normal look (same as the Angle dropdown); only the slider is flattened into the frame */
-.slot-settings [id^="fill-"] { border: none !important; box-shadow: none !important; background: transparent !important; }
+/* The labels and the fill slider sit directly in the frame, with no boxes of their own */
+.slot-settings .setting-label, .slot-settings .setting-label *,
+.slot-settings .fill-slider, .slot-settings .fill-slider.block, .slot-settings .fill-slider .block,
+.slot-settings .fill-slider .form, .slot-settings [id^="fill-"], .slot-settings [id^="fill-"] .block,
+.slot-settings .setting-row, .slot-settings > .form {
+  border: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
 .slot-settings input { min-width: 0 !important; font-size: .9rem !important; text-overflow: clip !important; }
 .slot-settings .block { padding: 4px !important; }
 /* "Model [ dropdown ]" rows: label on the left, dropdown filling the rest, right-aligned */

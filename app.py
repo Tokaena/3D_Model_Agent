@@ -670,7 +670,7 @@ def build_ui():
                                     res_dds.append(gr.Dropdown(SIZE_CHOICES, value=DEFAULT_SIZE, label="Resolution",
                                                                show_label=False, min_width=60, elem_id=f"res-{i}"))
                                 fill_sls.append(gr.Slider(50, 100, value=DEFAULT_FILL, step=5, label="Output fill %",
-                                                          elem_id=f"fill-{i}"))
+                                                          elem_id=f"fill-{i}", elem_classes=["fill-slider"]))
                             proc_btns.append(gr.Button("Process", size="sm", elem_id=f"proc-{i}"))
                             outs.append(gr.Image(show_label=False, interactive=False, height=190,
                                                  visible=False, elem_id=f"result-{i}"))
