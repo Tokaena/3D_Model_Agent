@@ -1,9 +1,9 @@
 """
 ui_theme.py - look and feel for app.py.
 
-  CSS          sci-fi game-menu style: white and silver panels with thin outlines, silver
-               pill buttons that light up orange, an orange marker bar on headings, a pale
-               sky backdrop, an HP-bar style progress gauge. Only the general style is
+  CSS          sci-fi game-menu style: square white-to-pale-blue panels with thin outlines, gold
+               bar buttons, centered window-style headings, a flat cornflower-blue
+               backdrop, a slanted HP-bar style progress gauge. Only the general style is
                borrowed: no official fonts, art or logos. (The earlier cream-and-brown
                fantasy look is tagged maple-theme-v1.)
   TOOLTIPS     hover text for each control, keyed by the component's elem_id.
@@ -144,13 +144,13 @@ CSS = """
 /* Built for a light page: dark slate text only ever sits on white or pale-blue panels. */
 :root { color-scheme: light; }
 
-/* Backdrop: pale sky with a faint scan-line texture */
+/* Backdrop: flat cornflower blue */
 html, body, gradio-app, .gradio-container.gradio-container.gradio-container {
   --body-background-fill: transparent;
 }
 html, body {
   min-height: 100vh;
-  background: repeating-linear-gradient(0deg, rgba(255, 255, 255, .22) 0, rgba(255, 255, 255, .22) 1px, transparent 1px, transparent 4px), linear-gradient(180deg, #8ec9f0 0%, #d6ebf8 40%, #f4f8fb 75%, #ffffff 100%) fixed !important;
+  background: linear-gradient(180deg, #92c8ff 0%, #86bffb 100%) fixed !important;
 }
 /* Gradio paints its own page colour on these wrappers, which would hide the backdrop */
 gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
@@ -171,23 +171,23 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   --body-background-fill: transparent;
   --background-fill-primary: #f6f8fb;
   --background-fill-secondary: #e9eef5;
-  --block-background-fill: #f6f8fb;
-  --block-border-color: #aab2c0;
-  --block-border-width: 2px;
-  --block-radius: 8px;
+  --block-background-fill: #f3f7fd;
+  --block-border-color: #c5d3e6;
+  --block-border-width: 1px;
+  --block-radius: 2px;
   --block-label-background-fill: #dde6f0;
   --block-label-text-color: #333a47;
   --block-title-text-color: #333a47;
   --block-info-text-color: #667085;
-  --border-color-primary: #aab2c0;
-  --border-color-accent: #f5a02a;
-  --color-accent: #f5a02a;
+  --border-color-primary: #c5d3e6;
+  --border-color-accent: #eeae22;
+  --color-accent: #eeae22;
   --color-accent-soft: #fde8c8;
   --input-background-fill: #ffffff;
   --input-background-fill-focus: #ffffff;
   --input-background-fill-hover: #ffffff;
-  --input-border-color: #aab2c0;
-  --block-label-border-color: #aab2c0;
+  --input-border-color: #c5d3e6;
+  --block-label-border-color: #c5d3e6;
   --block-title-background-fill: transparent;
   --table-even-background-fill: #f6f8fb;
   --table-odd-background-fill: #e9eef5;
@@ -196,49 +196,52 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   --link-text-color-hover: #8a4a00;
   --link-text-color-visited: #8a5a20;
   --link-text-color-active: #8a4a00;
-  --input-border-width: 2px;
-  --input-radius: 8px;
+  --input-border-width: 1px;
+  --input-radius: 2px;
   --panel-background-fill: #f6f8fb;
-  --slider-color: #f5a02a;
-  --button-primary-background-fill: linear-gradient(#ffffff, #d5dae3);
-  --button-primary-background-fill-hover: linear-gradient(#fff3df, #f9c77e);
-  --button-primary-text-color: #333a47;
-  --button-primary-border-color: #9aa3b2;
-  --button-secondary-background-fill: linear-gradient(#ffffff, #d5dae3);
-  --button-secondary-background-fill-hover: linear-gradient(#fff3df, #f9c77e);
-  --button-secondary-text-color: #333a47;
-  --button-secondary-border-color: #9aa3b2;
-  --shadow-drop: 0 2px 6px rgba(70, 90, 120, .22);
+  --slider-color: #eeae22;
+  --button-primary-background-fill: linear-gradient(#f9cf5a, #eeae22);
+  --button-primary-background-fill-hover: linear-gradient(#ffe595, #f6c43c);
+  --button-primary-text-color: #3b3424;
+  --button-primary-border-color: #c58f12;
+  --button-secondary-background-fill: linear-gradient(#f9cf5a, #eeae22);
+  --button-secondary-background-fill-hover: linear-gradient(#ffe595, #f6c43c);
+  --button-secondary-text-color: #3b3424;
+  --button-secondary-border-color: #c58f12;
+  --shadow-drop: 0 2px 6px rgba(30, 70, 130, .3);
 }
 
-/* Title banner: white panel with an orange marker bar */
+/* Title: large lettering on the blue, with a pale bar under it */
 #app-title {
-  background: linear-gradient(#ffffff, #e6ebf2) !important;
-  border: 2px solid #aab2c0 !important;
-  border-left: 10px solid #f5a02a !important;
-  border-radius: 8px !important;
-  box-shadow: 0 2px 8px rgba(70, 90, 120, .3) !important;
-  padding: 4px 18px !important;
-  text-align: center;
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 10px solid rgba(255, 255, 255, .7) !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 0 6px !important;
+  text-align: left;
 }
 #app-title, #app-title * {
-  color: #333a47 !important;
+  color: #1f3a5f !important;
   margin: 0 !important;
   font-weight: 700 !important;
-  letter-spacing: 6px;
+  letter-spacing: 4px;
   text-transform: uppercase;
+  font-size: 1.9rem !important;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, .8);
 }
 
 /* Step frame: one bordered section per pipeline step (Preprocess is step 1) */
 #step-preprocess, #step-generate {
-  border: 2px solid #aab2c0 !important;
-  border-radius: 10px !important;
-  background: rgba(255, 255, 255, .55) !important;
-  box-shadow: 0 4px 12px rgba(70, 90, 120, .25) !important;
-  padding: 12px 18px 18px !important;
+  border: 1px solid #c5d3e6 !important;
+  border-radius: 0 !important;
+  background: linear-gradient(#ffffff, #e9f1fb) !important;
+  box-shadow: 0 3px 10px rgba(30, 70, 130, .4) !important;
+  padding: 10px 18px 18px !important;
   gap: 10px !important;
 }
-#step-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; }
+#step-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
+#step-title, #step2-title { flex: 1 1 auto !important; text-align: center !important; }
 #step-title, #step-title *, #step2-title, #step2-title * {
   margin: 0 !important;
   padding: 0 !important;
@@ -256,38 +259,36 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 .mini-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mini-strip img {
   width: 56px; height: 56px; object-fit: contain;
-  background: #7f7f7f; border: 2px solid #aab2c0; border-radius: 8px;
+  background: #7f7f7f; border: 1px solid #c5d3e6; border-radius: 0;
 }
 .mini-note { font-weight: 500; color: #333a47; }
 
 /* Panels */
 .gradio-container .block {
-  border: 2px solid #aab2c0 !important;
-  border-radius: 8px !important;
-  box-shadow: 0 2px 6px rgba(70, 90, 120, .22) !important;
+  background: linear-gradient(#ffffff, #eef4fb) !important;
+  border: 1px solid #c5d3e6 !important;
+  border-radius: 0 !important;
+  box-shadow: 0 2px 6px rgba(30, 70, 130, .3) !important;
 }
 
 /* Drop zone */
 #drop-zone {
-  border: 2px dashed #aab2c0 !important;
+  border: 2px dashed #5b93d6 !important;
   background: #f6f8fb !important;
 }
 #drop-zone:hover { background: #e9eef5 !important; }
 
-/* Buttons: chunky, press down when clicked */
+/* Buttons: flat gold bars with square corners, brighter on hover */
 .gradio-container button.primary,
 .gradio-container button.secondary {
-  border: 2px solid #9aa3b2 !important;
-  border-radius: 10px !important;
+  background: linear-gradient(#f9cf5a, #eeae22) !important;
+  color: #3b3424 !important;
+  border: 1px solid #c58f12 !important;
+  border-radius: 2px !important;
   font-weight: 700 !important;
   letter-spacing: .5px;
-  box-shadow: 0 2px 4px rgba(70, 90, 120, .35) !important;
+  box-shadow: 0 2px 5px rgba(30, 70, 130, .4) !important;
   transition: transform .06s ease, filter .12s ease;
-}
-.gradio-container button.primary,
-.gradio-container button.secondary {
-  background: linear-gradient(#ffffff, #d5dae3) !important;
-  color: #333a47 !important;
 }
 
 /* Settings row and the main buttons sit centered, like the preview cards */
@@ -295,7 +296,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 #process-btn, #open-btn { align-self: center !important; }
 #process-btn { width: 260px !important; max-width: 100% !important; font-size: 1.1rem !important; }
 .gradio-container button.primary:hover,
-.gradio-container button.secondary:hover { background: linear-gradient(#fff3df, #f9c77e) !important; border-color: #f5a02a !important; }
+.gradio-container button.secondary:hover { background: linear-gradient(#ffe595, #f6c43c) !important; }
 .gradio-container button.primary:active,
 .gradio-container button.secondary:active { transform: translateY(2px); box-shadow: 0 0 0 rgba(0, 0, 0, 0) !important; }
 
@@ -328,9 +329,9 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 /* Model, Resolution and Output fill share one frame */
 .slot-settings {
   background: #f6f8fb !important;
-  border: 2px solid #aab2c0 !important;
-  border-radius: 8px !important;
-  box-shadow: 0 2px 6px rgba(70, 90, 120, .22) !important;
+  border: 1px solid #c5d3e6 !important;
+  border-radius: 0 !important;
+  box-shadow: 0 2px 6px rgba(30, 70, 130, .3) !important;
   padding: 6px 8px !important;
 }
 /* The dropdowns keep the normal look (same as the Angle dropdown); only the slider is flattened into the frame */
@@ -368,9 +369,9 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   align-items: center !important;
   gap: 10px !important;
   background: rgba(255, 255, 255, .92) !important;
-  border: 2px solid #aab2c0 !important;
-  border-radius: 8px !important;
-  box-shadow: 0 3px 8px rgba(70, 90, 120, .25) !important;
+  border: 1px solid #c5d3e6 !important;
+  border-radius: 0 !important;
+  box-shadow: 0 3px 8px rgba(30, 70, 130, .35) !important;
   padding: 4px 10px !important;
 }
 #footer-row > * { flex: 0 0 auto !important; min-width: 0 !important; width: auto !important; }
@@ -392,16 +393,17 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 .exp-bar {
   position: relative;
   height: 18px;
-  background: #2a3140;
-  border: 2px solid #1c2230;
-  border-radius: 10px;
+  background: #cfdbea;
+  border: 1px solid #7d8da5;
+  border-radius: 0;
   overflow: hidden;
-  box-shadow: inset 0 2px 3px rgba(0, 0, 0, .55);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  box-shadow: inset 0 2px 3px rgba(40, 70, 110, .35);
 }
 .exp-fill {
   height: 100%;
   background: linear-gradient(#c8f5a0 0%, #7fd957 48%, #4cb533 52%, #6fcf4a 100%);
-  border-radius: 8px;
+  border-radius: 0;
   transition: width .25s linear;
 }
 .exp-pct {
@@ -412,20 +414,15 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   justify-content: center;
   font-size: .72rem;
   font-weight: 700;
-  color: #fff;
-  /* Light text on the dark track, outlined near-black so it also reads over the bright fill */
-  text-shadow: 0 1px 0 #0f1420, 1px 0 0 #0f1420, -1px 0 0 #0f1420, 0 -1px 0 #0f1420, 0 0 3px #0f1420;
+  color: #23364f;
+  text-shadow: 0 0 3px rgba(255, 255, 255, .9);
 }
 .exp-text { text-align: center; font-size: .85rem; font-weight: 500; color: #333a47; }
 .exp-done .exp-fill { background: linear-gradient(#bfeeff 0%, #6fd0f5 48%, #3aa8dc 52%, #55bdea 100%); }
 
-/* Step headings: orange marker bar, spaced capitals */
-#step-title h4, #step2-title h4 {
-  border-left: 5px solid #f5a02a !important;
-  padding-left: 10px !important;
-  text-transform: uppercase;
-  letter-spacing: 2px;
-}
+/* Step headings: centered, spaced capitals, like a window title */
+#step-title h4, #step2-title h4 { text-align: center !important; text-transform: uppercase; letter-spacing: 3px; }
+#step2-title { border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
 """
 
 
