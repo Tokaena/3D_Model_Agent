@@ -315,7 +315,7 @@ body {
 .slot-col button[id^="remove-"] { flex: 0 0 30px !important; width: 30px !important; min-width: 30px !important; max-width: 30px !important; padding: 2px 0 !important; }
 .slot-settings { gap: 6px !important; flex-direction: column !important; flex-wrap: nowrap !important; }
 .slot-settings > * { min-width: 0 !important; width: 100% !important; flex: 0 0 auto !important; }
-/* Model and Resolution share one frame; the dropdowns inside have no outline of their own */
+/* Model, Resolution and Output fill share one frame */
 .slot-settings {
   background: #fff6dc !important;
   border: 2px solid #7a4b1e !important;
@@ -323,11 +323,8 @@ body {
   box-shadow: 0 2px 0 #c89b5c !important;
   padding: 6px 8px !important;
 }
-.slot-settings .block, .slot-settings .wrap, .slot-settings .container, .slot-settings input, .slot-settings .wrap-inner {
-  border: none !important;
-  box-shadow: none !important;
-  background: transparent !important;
-}
+/* The dropdowns keep the normal look (same as the Angle dropdown); only the slider is flattened into the frame */
+.slot-settings [id^="fill-"] { border: none !important; box-shadow: none !important; background: transparent !important; }
 .slot-settings input { min-width: 0 !important; font-size: .9rem !important; text-overflow: clip !important; }
 .slot-settings .block { padding: 4px !important; }
 /* "Model [ dropdown ]" rows: label on the left, dropdown filling the rest, right-aligned */
