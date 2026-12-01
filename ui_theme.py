@@ -143,8 +143,16 @@ CSS = """
 :root { color-scheme: light; }
 
 /* Backdrop: sky fading into grass */
-body {
+html, body, gradio-app, .gradio-container.gradio-container.gradio-container {
+  --body-background-fill: transparent;
+}
+html, body {
+  min-height: 100vh;
   background: linear-gradient(180deg, #7cc8ff 0%, #bfe6ff 45%, #dff5b8 80%, #a5d760 100%) fixed !important;
+}
+/* Gradio paints its own page colour on these wrappers, which would hide the backdrop */
+gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
+  background: transparent !important;
 }
 
 /* The app column: narrower, centered, with breathing room on both sides */
