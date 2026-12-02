@@ -63,6 +63,10 @@ MODEL_CHOICES = [
     ("Quality", "birefnet-general"),
 ]
 SIZE_CHOICES = [(f"{n} px", n) for n in (256, 512, 768, 1024)]
+# Look of the app: "maple" (default) or "sao". Choose with `python app.py --theme sao` or the
+# MESHSMITH_THEME environment variable.
+ACTIVE_THEME = ui_theme.DEFAULT_THEME
+
 DEFAULT_MODEL = "isnet-general-use"
 DEFAULT_SIZE = 512
 DEFAULT_FILL = 85      # percent
@@ -552,7 +556,12 @@ def progress_html(snap: dict) -> str:
     else:
         text = f"{html_lib.escape(snap['label'])} · {fmt_seconds(snap['elapsed'])} of ~{fmt_seconds(snap['est_total'])}"
     cls = "exp-wrap exp-done" if snap["done"] else "exp-wrap"
-    # A slanted bar whose lower right half is cut away; the percentage sits in that cut-out.
+    if ACTIVE_THEME == "maple":
+        return (
+            f'<div class="{cls}"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div>'
+            f'<span class="exp-pct">{pct}%</span></div><div class="exp-text">{text}</div></div>'
+        )
+    # SAO: a slanted bar whose lower right half is cut away; the percentage sits in that cut-out.
     return (
         f'<div class="{cls}"><div class="exp-gauge"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div></div>'
         f'<div class="exp-tab"><span class="exp-pct">{pct}%</span></div></div>'
@@ -614,11 +623,14 @@ def save_timing(data: dict, path: str | Path | None = None) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def build_ui():
+def build_ui(theme: str | None = None):
     """Returns (demo, launch_kwargs). launch_kwargs carries css/js on Gradio versions that want them there."""
     import gradio as gr
 
-    ctor_style, launch_style = ui_theme.style_args(gr.Blocks)
+    global ACTIVE_THEME
+    if theme is not None:
+        ACTIVE_THEME = ui_theme.resolve_theme(theme)
+    ctor_style, launch_style = ui_theme.style_args(gr.Blocks, ACTIVE_THEME)
 
     def skip():
         """An update that leaves a component unchanged."""
@@ -655,7 +667,13 @@ def build_ui():
                 with gr.Row(visible=False, elem_id="slots-row") as slots_row:
                     for i in range(MAX_VIEWS):
                         with gr.Column(visible=False, scale=0, min_width=240, elem_classes=["slot-col"]) as col:
-                            names.append(gr.Markdown("", elem_classes=["slot-name"]))
+                            if ACTIVE_THEME == "sao":
+                                names.append(gr.Markdown("", elem_classes=["slot-name"]))
+                            else:
+                                with gr.Row(elem_classes=["name-row"]):
+                                    names.append(gr.Markdown("", elem_classes=["slot-name"]))
+                                    remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=30,
+                                                                 elem_id=f"remove-{i}"))
                             ins.append(gr.Image(show_label=False, interactive=False, height=190))
                             angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
                                                          show_label=False, elem_id=f"angle-{i}"))
@@ -670,16 +688,19 @@ def build_ui():
                                                                show_label=False, min_width=60, elem_id=f"res-{i}"))
                                 fill_sls.append(gr.Slider(50, 100, value=DEFAULT_FILL, step=5, label="Output fill %",
                                                           elem_id=f"fill-{i}", elem_classes=["fill-slider"]))
+                            if ACTIVE_THEME == "maple":
+                                proc_btns.append(gr.Button("Process", size="sm", elem_id=f"proc-{i}"))
                             outs.append(gr.Image(show_label=False, interactive=False, height=190,
                                                  visible=False, elem_id=f"result-{i}"))
                             badges.append(gr.Markdown("", elem_classes=["slot-badge"], elem_id=f"badge-{i}"))
-                            # Round action buttons at the bottom of the card: blue O = process this
-                            # photo, red X = remove it (the CSS draws the icons).
-                            with gr.Row(elem_classes=["slot-actions"]):
-                                proc_btns.append(gr.Button("Process", size="sm", scale=0, min_width=44,
-                                                           elem_id=f"proc-{i}"))
-                                remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=44,
-                                                             elem_id=f"remove-{i}"))
+                            if ACTIVE_THEME == "sao":
+                                # Round action buttons at the bottom of the card: blue O = process
+                                # this photo, red X = remove it (the CSS draws the icons).
+                                with gr.Row(elem_classes=["slot-actions"]):
+                                    proc_btns.append(gr.Button("Process", size="sm", scale=0, min_width=44,
+                                                               elem_id=f"proc-{i}"))
+                                    remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=44,
+                                                                 elem_id=f"remove-{i}"))
                         cols.append(col)
 
                 process_btn = gr.Button("Process all", variant="primary", visible=False, elem_id="process-btn")
@@ -920,10 +941,23 @@ def build_ui():
     return demo, launch_style
 
 
-def main() -> int:
+def pick_theme(argv: Sequence[str]) -> str:
+    """Theme from `--theme NAME` (or `--theme=NAME`), else MESHSMITH_THEME, else the default."""
+    name = os.environ.get("MESHSMITH_THEME")
+    args = list(argv)
+    for i, arg in enumerate(args):
+        if arg == "--theme" and i + 1 < len(args):
+            name = args[i + 1]
+        elif arg.startswith("--theme="):
+            name = arg.split("=", 1)[1]
+    return ui_theme.resolve_theme(name)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    theme = pick_theme(sys.argv[1:] if argv is None else argv)
     print(f"Starting {APP_NAME}... (the first start can take a little while while libraries load)", flush=True)
     try:
-        demo, launch_style = build_ui()
+        demo, launch_style = build_ui(theme)
     except ImportError:
         print("Gradio is not installed. Run: pip install gradio", file=sys.stderr)
         return 1
