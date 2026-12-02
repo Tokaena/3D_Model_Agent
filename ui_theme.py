@@ -106,10 +106,29 @@ def js() -> str:
 
   // Gradio's footer (Use via API, Built with Gradio, Settings...) sits at the page bottom;
   // move it into our top-right bar next to Quit. If it is not found, it just stays put.
+  const icons = {
+    api: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M14 5l-4 14"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>',
+    gear: '<circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    dot: '<circle cx="12" cy="12" r="2"/>'
+  };
+  // Turn each footer link into a round icon button; the old text becomes its hover tip.
+  const iconify = (el) => {
+    if (el.dataset.sao) return;
+    const label = (el.textContent || '').trim();
+    const low = label.toLowerCase();
+    const kind = low.includes('api') ? 'api' : low.includes('setting') ? 'gear'
+      : low.includes('history') ? 'clock' : low.includes('gradio') ? 'globe' : 'dot';
+    el.dataset.sao = '1';
+    if (label) el.title = label;
+    el.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' + icons[kind] + '</svg>';
+  };
   const moveFooter = () => {
     const bar = document.getElementById('footer-row');
     const foot = document.querySelector('footer');
     if (bar && foot && foot.parentElement !== bar) bar.appendChild(foot);
+    if (bar && foot) foot.querySelectorAll('button, a').forEach(iconify);
   };
 
   const apply = () => {
@@ -310,20 +329,25 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   gap: 6px !important;
 }
 .slot-col img { object-fit: contain !important; }
-/* Filename and remove button always share one row */
-.name-row { display: flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; }
-.name-row > * { min-width: 0 !important; }
-.slot-name { flex: 1 1 auto !important; min-width: 0 !important; }
+/* Filename: centered above the photo, with a rule under it (like a window title; no box of its own) */
+.gradio-container .slot-col .slot-name {
+  background: transparent !important;
+  border: none !important;
+  border-bottom: 1px solid #8e9aab !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0 0 4px !important;
+  min-width: 0 !important;
+}
 .slot-name p {
   margin: 0 !important;
+  text-align: center;
   font-weight: 600;
-  font-size: .8rem;
+  font-size: .9rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Small remove button, so the filename gets the room */
-.slot-col button[id^="remove-"] { flex: 0 0 30px !important; width: 30px !important; min-width: 30px !important; max-width: 30px !important; padding: 2px 0 !important; }
 .slot-settings { gap: 6px !important; flex-direction: column !important; flex-wrap: nowrap !important; }
 .slot-settings > * { min-width: 0 !important; width: 100% !important; flex: 0 0 auto !important; }
 /* Model, Resolution and Output fill share one frame */
@@ -352,7 +376,6 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 .setting-label { flex: 0 0 82px !important; width: 82px !important; }
 .setting-label p { margin: 0 !important; font-weight: 600; font-size: .85rem; white-space: nowrap; }
 .setting-row > :last-child { flex: 1 1 auto !important; width: auto !important; }
-.slot-col button[id^="proc-"] { width: 100% !important; }
 #next-btn { align-self: center !important; }
 
 /* Top-right bar: Quit plus Gradio's own footer links (moved here by the script) */
@@ -423,6 +446,94 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 /* Step headings: centered, spaced capitals, like a window title */
 #step-title h4, #step2-title h4 { text-align: center !important; text-transform: uppercase; letter-spacing: 3px; }
 #step2-title { border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
+
+/* ---- Round icon buttons --------------------------------------------------------------
+   Blue O = process this photo, red X = remove it (bottom of each card); gold circles in the
+   top-right corner for Quit and Gradio's own links. Their text is hidden; the icons are drawn
+   here, and the hover tips carry the names. */
+.slot-actions {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  justify-content: center !important;
+  gap: 28px !important;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 6px 0 2px !important;
+}
+.gradio-container .slot-col button[id^="proc-"],
+.gradio-container .slot-col button[id^="remove-"],
+.gradio-container #footer-row #quit-btn,
+#footer-row footer button, #footer-row footer a {
+  box-sizing: border-box !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 38px !important;
+  width: 38px !important;
+  min-width: 38px !important;
+  max-width: 38px !important;
+  height: 38px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 2px solid #ffffff !important;
+  border-radius: 50% !important;
+  font-size: 0 !important;
+  line-height: 0 !important;
+  color: transparent !important;
+  text-shadow: none !important;
+  letter-spacing: 0 !important;
+  text-decoration: none !important;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, .5), 0 2px 6px rgba(30, 70, 130, .45) !important;
+}
+.gradio-container .slot-col button[id^="proc-"] {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3'%3E%3Ccircle cx='12' cy='12' r='6.5'/%3E%3C/svg%3E") center / 22px 22px no-repeat, linear-gradient(#5b9bf0, #2f6fc4) !important;
+}
+.gradio-container .slot-col button[id^="proc-"]:hover {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3'%3E%3Ccircle cx='12' cy='12' r='6.5'/%3E%3C/svg%3E") center / 22px 22px no-repeat, linear-gradient(#7db3f7, #4a88dd) !important;
+}
+.gradio-container .slot-col button[id^="remove-"] {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round'%3E%3Cpath d='M7 7l10 10M17 7L7 17'/%3E%3C/svg%3E") center / 22px 22px no-repeat, linear-gradient(#ee6377, #cc3d52) !important;
+}
+.gradio-container .slot-col button[id^="remove-"]:hover {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round'%3E%3Cpath d='M7 7l10 10M17 7L7 17'/%3E%3C/svg%3E") center / 22px 22px no-repeat, linear-gradient(#f58595, #dd5266) !important;
+}
+.gradio-container #footer-row #quit-btn {
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M12 3v8M7.5 6.5a7 7 0 1 0 9 0'/%3E%3C/svg%3E") center / 22px 22px no-repeat, radial-gradient(circle at 50% 30%, #fbd465, #e9a91c) !important;
+}
+#footer-row footer button, #footer-row footer a {
+  background: radial-gradient(circle at 50% 30%, #fbd465, #e9a91c) !important;
+  cursor: pointer;
+}
+#footer-row footer svg { width: 20px; height: 20px; flex: 0 0 auto; }
+#footer-row footer > :not(button):not(a) { display: none !important; }
+/* The corner buttons float on the blue, with no bar behind them */
+#footer-row {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  gap: 12px !important;
+}
+
+/* Progress gauge: slanted bar, with the percentage in a tab attached to its lower right end */
+.exp-wrap { gap: 0 !important; }
+.exp-bar { height: 14px; }
+.exp-tab {
+  align-self: flex-end;
+  width: 92px;
+  height: 20px;
+  margin: -1px 10px 4px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(#e6eef8, #cddae9);
+  border: 1px solid #7d8da5;
+  border-top: none;
+  clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%);
+  box-shadow: inset 0 -1px 2px rgba(40, 70, 110, .25);
+}
+.exp-tab .exp-pct { position: static; font-size: .8rem; }
 """
 
 

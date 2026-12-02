@@ -552,9 +552,11 @@ def progress_html(snap: dict) -> str:
     else:
         text = f"{html_lib.escape(snap['label'])} · {fmt_seconds(snap['elapsed'])} of ~{fmt_seconds(snap['est_total'])}"
     cls = "exp-wrap exp-done" if snap["done"] else "exp-wrap"
+    # A slanted bar, with the percentage in a small tab attached to its lower right end.
     return (
-        f'<div class="{cls}"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div>'
-        f'<span class="exp-pct">{pct}%</span></div><div class="exp-text">{text}</div></div>'
+        f'<div class="{cls}"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div></div>'
+        f'<div class="exp-tab"><span class="exp-pct">{pct}%</span></div>'
+        f'<div class="exp-text">{text}</div></div>'
     )
 
 
@@ -653,10 +655,7 @@ def build_ui():
                 with gr.Row(visible=False, elem_id="slots-row") as slots_row:
                     for i in range(MAX_VIEWS):
                         with gr.Column(visible=False, scale=0, min_width=240, elem_classes=["slot-col"]) as col:
-                            with gr.Row(elem_classes=["name-row"]):
-                                names.append(gr.Markdown("", elem_classes=["slot-name"]))
-                                remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=30,
-                                                             elem_id=f"remove-{i}"))
+                            names.append(gr.Markdown("", elem_classes=["slot-name"]))
                             ins.append(gr.Image(show_label=False, interactive=False, height=190))
                             angle_dds.append(gr.Dropdown(ANGLE_CHOICES, value="unspecified", label="Angle",
                                                          show_label=False, elem_id=f"angle-{i}"))
@@ -671,10 +670,16 @@ def build_ui():
                                                                show_label=False, min_width=60, elem_id=f"res-{i}"))
                                 fill_sls.append(gr.Slider(50, 100, value=DEFAULT_FILL, step=5, label="Output fill %",
                                                           elem_id=f"fill-{i}", elem_classes=["fill-slider"]))
-                            proc_btns.append(gr.Button("Process", size="sm", elem_id=f"proc-{i}"))
                             outs.append(gr.Image(show_label=False, interactive=False, height=190,
                                                  visible=False, elem_id=f"result-{i}"))
                             badges.append(gr.Markdown("", elem_classes=["slot-badge"], elem_id=f"badge-{i}"))
+                            # Round action buttons at the bottom of the card: blue O = process this
+                            # photo, red X = remove it (the CSS draws the icons).
+                            with gr.Row(elem_classes=["slot-actions"]):
+                                proc_btns.append(gr.Button("Process", size="sm", scale=0, min_width=44,
+                                                           elem_id=f"proc-{i}"))
+                                remove_btns.append(gr.Button("✕", size="sm", scale=0, min_width=44,
+                                                             elem_id=f"remove-{i}"))
                         cols.append(col)
 
                 process_btn = gr.Button("Process all", variant="primary", visible=False, elem_id="process-btn")
