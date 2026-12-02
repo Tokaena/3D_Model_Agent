@@ -15,7 +15,9 @@ Flow:
      to the same character height, with a progress bar showing elapsed and estimated
      time. Results appear under the matching input with a small badge. Background
      removal results are kept, so redoing one photo does not redo the others.
-  4. "Next" minimizes this step to a strip of previews and opens the next step.
+  4. "Next" minimizes this step to a strip of previews and opens step 2.
+  5. Step 2 (generate.py): pick a model and detail level, press "Generate mesh", and a raw
+     3D mesh (GLB for the viewer, STL on disk) appears in a rotatable preview.
 
 Hover over any control for a short explanation (see ui_theme.py, which also holds the
 styling). The logic lives in plain functions so it can be tested without Gradio; all
@@ -39,6 +41,7 @@ from typing import Callable, Sequence
 
 from PIL import Image
 
+import generate as gen
 import preprocess as pp
 import ui_theme
 
@@ -88,6 +91,11 @@ TIMING_FILE = pp.OUTPUT_DIR.parent / "timing.json"
 # "load": loading a model, "cut": cutting out one image, "skip": preparing an image that
 # is already transparent, "finish": framing and saving, per image.
 DEFAULT_SECONDS = {"load": 4.0, "cut": 3.0, "skip": 0.4, "finish": 0.15}
+
+# Same idea for step 2 (mesh generation). Rough guesses until the first real run is measured.
+GEN_DEFAULT_SECONDS = {"load": 60.0, "gen": 60.0, "finish": 3.0}
+QUALITY_CHOICES = [("Draft (fast)", "draft"), ("Standard", "standard"), ("High (slow)", "high")]
+BACKEND_CHOICES = [(spec["label"], key) for key, spec in gen.BACKENDS.items()]
 
 
 # --------------------------------------------------------------------------- #
@@ -619,6 +627,60 @@ def save_timing(data: dict, path: str | Path | None = None) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Step 2: mesh generation (no Gradio)
+# --------------------------------------------------------------------------- #
+
+
+def plan_generation(backend: str) -> tuple[list[str], list[str]]:
+    """Steps of a generation run, for the progress bar: (kinds, labels).
+
+    A "load" step appears only when the model is not in memory yet."""
+    cold = not gen.pipeline_loaded(backend)
+    kinds = (["load"] if cold else []) + ["gen", "finish"]
+    labels = (["Loading model"] if cold else []) + ["Generating mesh", "Saving"]
+    return kinds, labels
+
+
+def gen_estimates(history: dict, backend: str, quality: str) -> dict:
+    """Seconds per step kind for a generation run, from earlier runs where available."""
+    return {
+        "load": history.get(f"gload:{backend}", GEN_DEFAULT_SECONDS["load"]),
+        "gen": history.get(f"gen:{backend}:{quality}", GEN_DEFAULT_SECONDS["gen"]),
+        "finish": history.get("gfinish", GEN_DEFAULT_SECONDS["finish"]),
+    }
+
+
+def update_gen_timing(history: dict, backend: str, quality: str, tracker: RunTracker) -> dict:
+    """Blend what a generation run measured into the history (half old, half new)."""
+    new = dict(history)
+
+    def blend(key: str, observed: float | None) -> None:
+        if observed is None:
+            return
+        new[key] = (new[key] + observed) / 2 if key in new else observed
+
+    blend(f"gload:{backend}", tracker.measured("load"))
+    blend(f"gen:{backend}:{quality}", tracker.measured("gen"))
+    last = tracker._durations[-1] if tracker.kinds and tracker.kinds[-1] == "finish" else None
+    blend("gfinish", last)
+    return new
+
+
+def backend_status(backend: str) -> str:
+    """Text for the status line under the Step 2 settings: empty when the backend is ready."""
+    ok, msg = gen.check_backend(backend)
+    return "" if ok else f"⚠ {msg}"
+
+
+def friendly_error(exc: BaseException) -> str:
+    """A message a person can act on for the usual ways generation fails."""
+    msg = str(exc) if isinstance(exc, (ImportError, ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
+    if "out of memory" in msg.lower():
+        msg += " (The GPU ran out of memory. Try Draft detail, close other programs that use the GPU, then try again.)"
+    return msg
+
+
+# --------------------------------------------------------------------------- #
 # Gradio UI
 # --------------------------------------------------------------------------- #
 
@@ -641,6 +703,7 @@ def build_ui(theme: str | None = None):
         last_run = gr.State(None)          # folder of the most recent Process run
         collapsed_state = gr.State(False)  # is the Preprocess step minimized?
         processed_state = gr.State({})     # {path: settings it was processed with}
+        gen_dir_state = gr.State(None)     # folder of the most recent generated mesh
 
         gr.Markdown(f"### {APP_NAME}", elem_id="app-title")
 
@@ -709,10 +772,24 @@ def build_ui(theme: str | None = None):
                 open_btn = gr.Button("Open folder", size="sm", visible=False, elem_id="open-btn")
                 next_btn = gr.Button("Next  →", variant="primary", visible=False, elem_id="next-btn")
 
-        # ---- Step 2: placeholder until the generation step exists -------------------------
+        # ---- Step 2: generate a raw 3D mesh from the processed views -----------------------
         with gr.Column(visible=False, elem_id="step-generate") as step2:
             gr.Markdown("#### 2 · Generate 3D model", elem_id="step2-title")
-            gr.Markdown("Coming soon. This step will turn the processed views into a 3D mesh.")
+            gen_inputs = gr.HTML("", elem_id="gen-inputs")
+            with gr.Row(elem_id="gen-settings"):
+                gen_backend = gr.Dropdown(BACKEND_CHOICES, value=gen.DEFAULT_BACKEND, label="Model",
+                                          scale=3, elem_id="gen-backend")
+                gen_quality = gr.Dropdown(QUALITY_CHOICES, value=gen.DEFAULT_QUALITY, label="Detail",
+                                          scale=2, elem_id="gen-quality")
+                gen_seed = gr.Number(value=gen.DEFAULT_SEED, precision=0, label="Seed",
+                                     scale=1, min_width=90, elem_id="gen-seed")
+            gen_status = gr.Markdown("", elem_id="gen-status")
+            gen_btn = gr.Button("Generate mesh", variant="primary", elem_id="gen-btn")
+            gen_progress = gr.HTML("", visible=False, elem_id="gen-progress")
+            gen_preview = gr.Model3D(label="Raw mesh (drag to rotate)", visible=False, height=420,
+                                     elem_id="gen-preview")
+            gen_info = gr.Markdown("", elem_id="gen-info")
+            gen_open = gr.Button("Open folder", size="sm", visible=False, elem_id="gen-open")
 
         # Fixed to the top-right corner by the CSS; the script moves Gradio's own footer links in here.
         with gr.Row(elem_id="footer-row"):
@@ -904,15 +981,78 @@ def build_ui(theme: str | None = None):
             gr.Button(value="Expand" if collapsed else "Minimize"),
         ]
 
-    def go_next(run_dir):
-        """Minimize Preprocess and open the next step."""
+    def go_next(run_dir, backend):
+        """Minimize Preprocess and open the next step, showing the views it will use."""
         return [
             True,
             gr.Column(visible=False),
             gr.HTML(value=mini_html(run_dir), visible=True),
             gr.Button(value="Expand"),
             gr.Column(visible=True),
+            gr.HTML(value=mini_html(run_dir)),
+            backend_status(backend),
         ]
+
+    # Outputs of the Generate button, in this order (see gen_update).
+    gen_outputs = [gen_progress, gen_status, gen_preview, gen_info, gen_open, gen_dir_state]
+
+    def gen_update(progress=None, status=None, preview=None, info=None, open_btn_=None, mesh_dir=None) -> list:
+        """One update per Step 2 output; anything left as None stays unchanged."""
+        return [skip() if v is None else v for v in (progress, status, preview, info, open_btn_, mesh_dir)]
+
+    def generate_handler(run_dir, backend, quality, seed):
+        if not run_dir or not Path(run_dir).is_dir():
+            yield gen_update(status="⚠ Process your photos in step 1 first.")
+            return
+        ok, msg = gen.check_backend(backend)
+        if not ok:
+            yield gen_update(status=f"⚠ {msg}")
+            return
+        try:
+            _, notes = gen.pick_inputs(backend, gen.find_views(run_dir))
+        except ValueError as exc:
+            yield gen_update(status=f"⚠ {exc}")
+            return
+
+        kinds, labels = plan_generation(backend)
+        history = load_timing()
+        tracker = RunTracker(kinds, gen_estimates(history, backend, quality), labels)
+        box: dict = {}
+
+        def work():
+            try:
+                box["result"] = gen.generate_mesh(run_dir, backend, quality, int(seed or 0),
+                                                  on_progress=tracker.on_progress)
+            except BaseException as exc:   # reported below, never lost in the thread
+                box["error"] = exc
+
+        worker = threading.Thread(target=work, daemon=True)
+        tracker.start()
+        worker.start()
+        status_line = ("Note: " + " ".join(notes)) if notes else ""
+        yield gen_update(progress=gr.HTML(value=progress_html(tracker.snapshot()), visible=True),
+                         status=status_line, preview=gr.Model3D(value=None, visible=False),
+                         info="", open_btn_=gr.Button(visible=False))
+        while worker.is_alive():
+            worker.join(timeout=POLL_SECONDS)
+            if worker.is_alive():
+                yield gen_update(progress=gr.HTML(value=progress_html(tracker.snapshot()), visible=True))
+        tracker.finish()
+
+        if "error" in box:
+            yield gen_update(progress=gr.HTML(value="", visible=False),
+                             status=f"⚠ {friendly_error(box['error'])}")
+            return
+        result = box["result"]
+        save_timing(update_gen_timing(history, backend, quality, tracker))
+        yield gen_update(
+            progress=gr.HTML(value=progress_html(tracker.snapshot()), visible=True),
+            status=status_line,
+            preview=gr.Model3D(value=str(result["glb"]), visible=True),
+            info=f"{gen.describe(result['stats'])} · saved in `{result['mesh_dir']}`",
+            open_btn_=gr.Button(visible=True),
+            mesh_dir=str(result["mesh_dir"]),
+        )
 
     def quit_app():
         shutdown()
@@ -933,7 +1073,11 @@ def build_ui(theme: str | None = None):
             btn.click(make_process(i), proc_inputs, proc_outputs, **queue_args)
         open_btn.click(lambda run: open_folder(run or pp.OUTPUT_DIR), [last_run], None)
         collapse_btn.click(toggle_collapse, [collapsed_state, last_run], [collapsed_state, body, mini, collapse_btn])
-        next_btn.click(go_next, [last_run], [collapsed_state, body, mini, collapse_btn, step2])
+        next_btn.click(go_next, [last_run, gen_backend],
+                       [collapsed_state, body, mini, collapse_btn, step2, gen_inputs, gen_status])
+        gen_backend.change(backend_status, [gen_backend], [gen_status])
+        gen_btn.click(generate_handler, [last_run, gen_backend, gen_quality, gen_seed], gen_outputs, **queue_args)
+        gen_open.click(lambda d: open_folder(d or gen.MESH_DIR), [gen_dir_state], None)
         # The script closes the tab shortly afterwards. Browsers only allow that for tabs a script
         # opened, so it may be refused; the message then stays on the page.
         quit_btn.click(quit_app, None, [quit_note], js="() => { setTimeout(() => window.close(), 900); }")

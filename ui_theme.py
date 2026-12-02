@@ -38,6 +38,21 @@ TOOLTIPS: dict[str, str] = {
     "next-btn": "Done here: minimize this step and go on to the next one.",
     "quit-btn": "Stop Meshsmith. The program ends; you can close this tab afterwards.",
     "open-btn": "Open the folder with the saved results.",
+    "gen-backend": (
+        "Which 3D model builds the mesh. The multi-view one uses your front, left and back "
+        "photos and gives much better geometry. The single-view one only looks at the front "
+        "photo and guesses the rest."
+    ),
+    "gen-quality": (
+        "How fine the surface is. Draft is quick and uses the least GPU memory; High takes "
+        "longer and may run out of memory on a 16 GB card. Start with Draft."
+    ),
+    "gen-seed": "Starting number for the random part of the generation. Same photos + same seed = same mesh. Change it to get a different variation.",
+    "gen-btn": "Build a raw 3D mesh from the processed views. The first run loads the model, which takes longer.",
+    "gen-progress": "Time so far, and the estimated total. The estimate learns from previous runs.",
+    "gen-preview": "The generated mesh. Drag to rotate, scroll to zoom. This is the raw result; it is cleaned up for printing in a later step.",
+    "gen-open": "Open the folder with the saved mesh files (GLB and STL).",
+    "gen-inputs": "The processed views from step 1 that are used here.",
     "progress": (
         "Time so far, and the estimated total. The estimate sharpens as the run goes and "
         "learns from previous runs."
@@ -282,7 +297,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 #collapse-btn { flex: 0 0 auto !important; min-width: 110px !important; max-width: 140px !important; }
 
 /* What the step shrinks to: a strip of small result previews */
-#mini-preview { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+#mini-preview, #gen-inputs, #gen-status, #gen-info { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
 .mini-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mini-strip img {
   width: 56px; height: 56px; object-fit: contain;
@@ -322,8 +337,8 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 
 /* Settings row and the main buttons sit centered, like the preview cards */
 #toolbar-row { justify-content: center !important; align-items: flex-end !important; gap: 10px !important; flex-wrap: wrap !important; }
-#process-btn, #open-btn { align-self: center !important; }
-#process-btn { width: 260px !important; max-width: 100% !important; font-size: 1.1rem !important; }
+#process-btn, #open-btn, #gen-btn, #gen-open { align-self: center !important; }
+#process-btn, #gen-btn { width: 260px !important; max-width: 100% !important; font-size: 1.1rem !important; }
 .gradio-container button.primary:hover,
 .gradio-container button.secondary:hover { filter: brightness(1.06); }
 .gradio-container button.primary:active,
@@ -411,8 +426,12 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 #next-btn { width: 200px !important; max-width: 100% !important; }
 .slot-badge p { margin: 0 !important; text-align: center; font-weight: 600; font-size: .85rem; }
 
+/* Step 2: settings row and preview */
+#gen-settings { gap: 10px !important; flex-wrap: wrap !important; align-items: flex-end !important; }
+#gen-preview { max-width: 640px; margin: 0 auto; width: 100%; }
+
 /* Progress: an EXP-gauge */
-#progress {
+#progress, #gen-progress {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
@@ -567,7 +586,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 #collapse-btn { flex: 0 0 auto !important; min-width: 110px !important; max-width: 140px !important; }
 
 /* What the step shrinks to: a strip of small result previews */
-#mini-preview { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+#mini-preview, #gen-inputs, #gen-status, #gen-info { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
 .mini-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .mini-strip img {
   width: 56px; height: 56px; object-fit: contain;
@@ -605,8 +624,8 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 
 /* Settings row and the main buttons sit centered, like the preview cards */
 #toolbar-row { justify-content: center !important; align-items: flex-end !important; gap: 10px !important; flex-wrap: wrap !important; }
-#process-btn, #open-btn { align-self: center !important; }
-#process-btn { width: 260px !important; max-width: 100% !important; font-size: 1.1rem !important; }
+#process-btn, #open-btn, #gen-btn, #gen-open { align-self: center !important; }
+#process-btn, #gen-btn { width: 260px !important; max-width: 100% !important; font-size: 1.1rem !important; }
 .gradio-container button.primary:hover,
 .gradio-container button.secondary:hover { background: linear-gradient(#ffe595, #f6c43c) !important; }
 .gradio-container button.primary:active,
@@ -698,8 +717,12 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 #next-btn { width: 200px !important; max-width: 100% !important; }
 .slot-badge p { margin: 0 !important; text-align: center; font-weight: 600; font-size: .85rem; }
 
+/* Step 2: settings row and preview */
+#gen-settings { gap: 10px !important; flex-wrap: wrap !important; align-items: flex-end !important; }
+#gen-preview { max-width: 640px; margin: 0 auto; width: 100%; }
+
 /* Progress: an EXP-gauge */
-#progress {
+#progress, #gen-progress {
   background: transparent !important;
   border: none !important;
   box-shadow: none !important;
