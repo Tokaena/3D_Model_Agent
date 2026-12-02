@@ -552,10 +552,10 @@ def progress_html(snap: dict) -> str:
     else:
         text = f"{html_lib.escape(snap['label'])} · {fmt_seconds(snap['elapsed'])} of ~{fmt_seconds(snap['est_total'])}"
     cls = "exp-wrap exp-done" if snap["done"] else "exp-wrap"
-    # A slanted bar, with the percentage in a small tab attached to its lower right end.
+    # A slanted bar whose lower right half is cut away; the percentage sits in that cut-out.
     return (
-        f'<div class="{cls}"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div></div>'
-        f'<div class="exp-tab"><span class="exp-pct">{pct}%</span></div>'
+        f'<div class="{cls}"><div class="exp-gauge"><div class="exp-bar"><div class="exp-fill" style="width:{pct}%"></div></div>'
+        f'<div class="exp-tab"><span class="exp-pct">{pct}%</span></div></div>'
         f'<div class="exp-text">{text}</div></div>'
     )
 

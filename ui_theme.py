@@ -516,24 +516,36 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   gap: 12px !important;
 }
 
-/* Progress gauge: slanted bar, with the percentage in a tab attached to its lower right end */
-.exp-wrap { gap: 0 !important; }
-.exp-bar { height: 14px; }
+/* Progress gauge: a slanted bar whose lower right half is cut away; the percentage sits in the cut-out */
+.exp-wrap { gap: 2px !important; }
+.exp-gauge {
+  position: relative;
+  height: 26px;
+  filter: drop-shadow(0 0 1px #5d6f8a);
+}
+.exp-bar {
+  position: absolute;
+  inset: 0;
+  height: auto;
+  border: none;
+  background: #cfdbea;
+  overflow: hidden;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 6px) 50%, calc(100% - 92px) 50%, calc(100% - 100px) 100%, 0 100%);
+  box-shadow: none;
+}
 .exp-tab {
-  align-self: flex-end;
-  width: 92px;
-  height: 20px;
-  margin: -1px 10px 4px 0;
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 100px;
+  height: 13px;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(#e6eef8, #cddae9);
-  border: 1px solid #7d8da5;
-  border-top: none;
-  clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%);
-  box-shadow: inset 0 -1px 2px rgba(40, 70, 110, .25);
+  background: linear-gradient(#e9f0f9, #d2deec);
+  clip-path: polygon(8px 0, calc(100% - 6px) 0, calc(100% - 12px) 100%, 0 100%);
 }
-.exp-tab .exp-pct { position: static; font-size: .8rem; }
+.exp-tab .exp-pct { position: static; font-size: .7rem; line-height: 13px; padding-right: 4px; }
 """
 
 
