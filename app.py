@@ -34,6 +34,7 @@ import os
 import subprocess
 import sys
 import threading
+import traceback
 import time
 from datetime import datetime
 from pathlib import Path
@@ -675,8 +676,14 @@ def backend_status(backend: str) -> str:
 def friendly_error(exc: BaseException) -> str:
     """A message a person can act on for the usual ways generation fails."""
     msg = str(exc) if isinstance(exc, (ImportError, ValueError, OSError)) else f"{type(exc).__name__}: {exc}"
+    if "state_dict" in msg and "Missing key" in msg:
+        return ("The model's weights do not match the installed 'transformers' library (a version "
+                "mismatch, not a download problem). Try: pip install \"transformers<5\" and restart "
+                "the app. The full error is in the terminal.")
     if "out of memory" in msg.lower():
         msg += " (The GPU ran out of memory. Try Draft detail, close other programs that use the GPU, then try again.)"
+    if len(msg) > 600:
+        msg = msg[:600] + "... (shortened; the full error is in the terminal)"
     return msg
 
 
@@ -1025,6 +1032,7 @@ def build_ui(theme: str | None = None):
                                                   on_progress=tracker.on_progress)
             except BaseException as exc:   # reported below, never lost in the thread
                 box["error"] = exc
+                traceback.print_exc()      # the panel shows a short version; the terminal gets it all
 
         worker = threading.Thread(target=work, daemon=True)
         tracker.start()
