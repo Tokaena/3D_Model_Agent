@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Sequence
 
+import numpy as np
 from PIL import Image
 
 import preprocess as pp
@@ -209,6 +210,65 @@ def free_gpu() -> None:
         pass
 
 
+def render_views(vertices, faces, size: int = 360, angles: Sequence[int] = (0, 90, 180, 270)) -> Image.Image:
+    """Draw a mesh from several sides as one image, with plain numpy (no GPU, no 3D viewer).
+
+    Each triangle is drawn as a small shaded square at its centre, farthest first, which looks
+    solid for the dense meshes this step makes and costs almost nothing. The tallest side of the
+    mesh is treated as "up". The views turn around that axis, so angles 0/90/180/270 show the
+    front, one side, the back and the other side (which is which depends on the mesh).
+    """
+    v = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
+    f = np.asarray(faces, dtype=np.int64).reshape(-1, 3)
+    bg = np.array([236, 238, 242], dtype=np.uint8)
+    if len(v) == 0 or len(f) == 0:
+        return Image.fromarray(np.tile(bg, (size, size * len(angles), 1)))
+
+    up = int(np.argmax(v.max(0) - v.min(0)))
+    x, y, z = v[:, 0], v[:, 1], v[:, 2]
+    # Rotations (never mirror), so the longest axis ends up as y.
+    v = {1: np.stack([x, y, z], 1), 2: np.stack([x, z, -y], 1), 0: np.stack([-y, x, z], 1)}[up]
+    lo, hi = v.min(0), v.max(0)
+    ext = float((hi - lo).max()) or 1.0
+    v = (v - (lo + hi) / 2) * (0.9 * size / ext)
+
+    tri = v[f]                                           # (faces, 3 corners, xyz)
+    centre = tri.mean(1)
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    normal /= np.linalg.norm(normal, axis=1, keepdims=True) + 1e-12
+    light = np.array([-0.4, 0.5, 0.8])
+    light /= np.linalg.norm(light)
+    # Square size from the triangles themselves: big triangles (a coarse mesh) need bigger
+    # squares to leave no gaps, tiny ones (a dense mesh) need only one pixel.
+    longest = np.max(np.stack([np.linalg.norm(tri[:, i] - tri[:, (i + 1) % 3], axis=1) for i in range(3)], 1), 1)
+    k = int(np.clip(np.ceil(np.percentile(longest, 90)), 1, 12))
+
+    tiles = []
+    for angle in angles:
+        a = np.radians(angle)
+        ca, sa = np.cos(a), np.sin(a)
+
+        def turn(p):
+            return np.stack([p[:, 0] * ca + p[:, 2] * sa, p[:, 1], -p[:, 0] * sa + p[:, 2] * ca], 1)
+
+        c, n = turn(centre), turn(normal)
+        shade = 0.28 + 0.72 * np.abs(n @ light)           # two-sided, so odd winding still shows
+        grey = (shade * 215).astype(np.uint8)
+        img = np.tile(bg, (size, size, 1))
+        order = np.argsort(c[:, 2])                      # far first, so near faces end on top
+        px = np.round(c[order, 0] + size / 2).astype(np.int64)
+        py = np.round(size / 2 - c[order, 1]).astype(np.int64)
+        g = grey[order]
+        colour = np.stack([g, g, np.minimum(g.astype(np.int64) + 14, 255).astype(np.uint8)], 1)
+        for dy in range(k):
+            for dx in range(k):
+                qx, qy = px + dx - k // 2, py + dy - k // 2
+                ok = (qx >= 0) & (qx < size) & (qy >= 0) & (qy < size)
+                img[qy[ok], qx[ok]] = colour[ok]
+        tiles.append(img)
+    return Image.fromarray(np.concatenate(tiles, axis=1))
+
+
 # --------------------------------------------------------------------------- #
 # Generating
 # --------------------------------------------------------------------------- #
@@ -245,7 +305,7 @@ def generate_mesh(
     "finishing") when saving starts and (1, 1, "done") at the end.
     pipeline: a ready pipeline object (used by tests); otherwise load_pipeline(backend).
 
-    Returns {"mesh_dir", "glb", "stl", "stats", "warnings", "inputs"}.
+    Returns {"mesh_dir", "glb", "stl", "preview" (PNG or None), "stats", "warnings", "inputs"}.
     """
     if backend not in BACKENDS:
         raise ValueError(f"Unknown backend '{backend}'.")
@@ -299,10 +359,16 @@ def generate_mesh(
     stats.update({"backend": backend, "quality": quality, "seed": int(seed),
                   "octree_resolution": octree, "steps": steps, "source_run": str(run_dir)})
     (mesh_dir / "info.json").write_text(_to_json(stats), encoding="utf-8")
+    preview = mesh_dir / "preview.png"
+    try:
+        render_views(mesh.vertices, mesh.faces).save(preview)
+    except Exception as exc:       # the preview is a convenience; the mesh is already saved
+        print(f"(could not draw the preview image: {exc})", file=sys.stderr)
+        preview = None
     free_gpu()
     if on_progress:
         on_progress(1, 1, "done")
-    return {"mesh_dir": mesh_dir, "glb": glb, "stl": stl, "stats": stats,
+    return {"mesh_dir": mesh_dir, "glb": glb, "stl": stl, "preview": preview, "stats": stats,
             "warnings": warnings, "inputs": {k: str(v) for k, v in inputs.items()}}
 
 

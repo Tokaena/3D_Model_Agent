@@ -50,6 +50,7 @@ TOOLTIPS: dict[str, str] = {
     "gen-seed": "Starting number for the random part of the generation. Same photos + same seed = same mesh. Change it to get a different variation.",
     "gen-btn": "Build a raw 3D mesh from the processed views. The first run loads the model, which takes longer.",
     "gen-progress": "Time so far, and the estimated total. The estimate learns from previous runs.",
+    "gen-preview-img": "Four shaded views of the generated mesh, turned 90 degrees each. Quick check of the shape from every side.",
     "gen-preview": "The generated mesh. Drag to rotate, scroll to zoom. This is the raw result; it is cleaned up for printing in a later step.",
     "gen-open": "Open the folder with the saved mesh files (GLB and STL).",
     "gen-inputs": "The processed views from step 1 that are used here.",
@@ -429,6 +430,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 /* Step 2: settings row and preview */
 #gen-settings { gap: 10px !important; flex-wrap: wrap !important; align-items: flex-end !important; }
 #gen-preview { max-width: 640px; margin: 0 auto; width: 100%; }
+#gen-preview-img { width: 100%; }
 
 /* Progress: an EXP-gauge */
 #progress, #gen-progress {
@@ -720,6 +722,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 /* Step 2: settings row and preview */
 #gen-settings { gap: 10px !important; flex-wrap: wrap !important; align-items: flex-end !important; }
 #gen-preview { max-width: 640px; margin: 0 auto; width: 100%; }
+#gen-preview-img { width: 100%; }
 
 /* Progress: an EXP-gauge */
 #progress, #gen-progress {

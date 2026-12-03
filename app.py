@@ -793,8 +793,10 @@ def build_ui(theme: str | None = None):
             gen_status = gr.Markdown("", elem_id="gen-status")
             gen_btn = gr.Button("Generate mesh", variant="primary", elem_id="gen-btn")
             gen_progress = gr.HTML("", visible=False, elem_id="gen-progress")
-            gen_preview = gr.Model3D(label="Raw mesh (drag to rotate)", visible=False, height=420,
-                                     elem_id="gen-preview")
+            gen_preview_img = gr.Image(label="Raw mesh, four sides (turning around the vertical axis)",
+                                       visible=False, interactive=False, elem_id="gen-preview-img")
+            gen_preview = gr.Model3D(label="3D viewer (drag to rotate; if it is blank, use the images above)",
+                                     visible=False, height=420, elem_id="gen-preview")
             gen_info = gr.Markdown("", elem_id="gen-info")
             gen_open = gr.Button("Open folder", size="sm", visible=False, elem_id="gen-open")
 
@@ -1001,11 +1003,13 @@ def build_ui(theme: str | None = None):
         ]
 
     # Outputs of the Generate button, in this order (see gen_update).
-    gen_outputs = [gen_progress, gen_status, gen_preview, gen_info, gen_open, gen_dir_state]
+    gen_outputs = [gen_progress, gen_status, gen_preview_img, gen_preview, gen_info, gen_open, gen_dir_state]
 
-    def gen_update(progress=None, status=None, preview=None, info=None, open_btn_=None, mesh_dir=None) -> list:
+    def gen_update(progress=None, status=None, preview_img=None, preview=None, info=None,
+                   open_btn_=None, mesh_dir=None) -> list:
         """One update per Step 2 output; anything left as None stays unchanged."""
-        return [skip() if v is None else v for v in (progress, status, preview, info, open_btn_, mesh_dir)]
+        return [skip() if v is None else v
+                for v in (progress, status, preview_img, preview, info, open_btn_, mesh_dir)]
 
     def generate_handler(run_dir, backend, quality, seed):
         if not run_dir or not Path(run_dir).is_dir():
@@ -1039,7 +1043,8 @@ def build_ui(theme: str | None = None):
         worker.start()
         status_line = ("Note: " + " ".join(notes)) if notes else ""
         yield gen_update(progress=gr.HTML(value=progress_html(tracker.snapshot()), visible=True),
-                         status=status_line, preview=gr.Model3D(value=None, visible=False),
+                         status=status_line, preview_img=gr.Image(value=None, visible=False),
+                         preview=gr.Model3D(value=None, visible=False),
                          info="", open_btn_=gr.Button(visible=False))
         while worker.is_alive():
             worker.join(timeout=POLL_SECONDS)
@@ -1056,7 +1061,9 @@ def build_ui(theme: str | None = None):
         yield gen_update(
             progress=gr.HTML(value=progress_html(tracker.snapshot()), visible=True),
             status=status_line,
-            preview=gr.Model3D(value=str(result["glb"]), visible=True),
+            preview_img=(gr.Image(value=str(result["preview"]), visible=True) if result.get("preview")
+                         else gr.Image(value=None, visible=False)),
+            preview=gr.Model3D(value=str(result["stl"]), visible=True),
             info=f"{gen.describe(result['stats'])} · saved in `{result['mesh_dir']}`",
             open_btn_=gr.Button(visible=True),
             mesh_dir=str(result["mesh_dir"]),
