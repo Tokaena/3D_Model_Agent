@@ -1,0 +1,9 @@
+# Install your ROCm build of PyTorch first (you already have it) and do NOT let pip replace it.
+# torch is deliberately not listed here.
+diffusers>=0.30
+transformers>=4.44
+accelerate>=0.33
+safetensors
+numpy
+Pillow>=10.1
+gradio>=4.40

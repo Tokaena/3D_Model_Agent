@@ -36,6 +36,13 @@ TOOLTIPS: dict[str, str] = {
     "mini-preview": "Previews of the latest results.",
     "process-btn": "Process every photo with its own settings and size the views to the same character height.",
     "next-btn": "Done here: minimize this step and go on to the next one.",
+    "gen-toggle": "Open or close the optional step that makes the character images from a text description.",
+    "gen-load": "Reload a run you made earlier: its candidates, picks and scores.",
+    "gen-btn": "Make candidate images from your description. The first run downloads about 10 GB of models.",
+    "gen-gallery": "Click an image to pick it, click it again to unpick it.",
+    "views-btn": "Make a set of views for every picked image, then score how well each set agrees with itself.",
+    "gen-sheets": "Each set: the source image first, then its generated views. The score only sorts them; judge by eye.",
+    "send-btn": "Add the chosen set to Step 1: the source image (labeled Front) and its views.",
     "quit-btn": "Stop Meshsmith. The program ends; you can close this tab afterwards.",
     "open-btn": "Open the folder with the saved results.",
     "progress": (
@@ -260,7 +267,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 }
 
 /* Step frame: one bordered section per pipeline step (Preprocess is step 1) */
-#step-preprocess, #step-generate {
+#step-images, #step-preprocess, #step-generate {
   border: 3px solid #7a4b1e !important;
   border-radius: 18px !important;
   background: rgba(255, 246, 220, .6) !important;
@@ -268,8 +275,8 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   padding: 12px 18px 18px !important;
   gap: 10px !important;
 }
-#step-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; }
-#step-title, #step-title *, #step2-title, #step2-title * {
+#step-header, #step0-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; }
+#step-title, #step-title *, #step2-title, #step2-title *, #step0-title, #step0-title * {
   margin: 0 !important;
   padding: 0 !important;
   background: transparent !important;
@@ -278,8 +285,8 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   color: #4a2c0f !important;
   font-weight: 700 !important;
 }
-#step-body { gap: 12px !important; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
-#collapse-btn { flex: 0 0 auto !important; min-width: 110px !important; max-width: 140px !important; }
+#step-body, #step0-body { gap: 12px !important; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+#gen-toggle, #collapse-btn { flex: 0 0 auto !important; min-width: 110px !important; max-width: 140px !important; }
 
 /* What the step shrinks to: a strip of small result previews */
 #mini-preview { background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
@@ -544,7 +551,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 }
 
 /* Step frame: one bordered section per pipeline step (Preprocess is step 1) */
-#step-preprocess, #step-generate {
+#step-images, #step-preprocess, #step-generate {
   border: 1px solid #c5d3e6 !important;
   border-radius: 0 !important;
   background: linear-gradient(#ffffff, #e9f1fb) !important;
@@ -552,9 +559,9 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   padding: 10px 18px 18px !important;
   gap: 10px !important;
 }
-#step-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
-#step-title, #step2-title { flex: 1 1 auto !important; text-align: center !important; }
-#step-title, #step-title *, #step2-title, #step2-title * {
+#step-header, #step0-header { align-items: center !important; justify-content: space-between !important; flex-wrap: nowrap !important; border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
+#step-title, #step2-title, #step0-title { flex: 1 1 auto !important; text-align: center !important; }
+#step-title, #step-title *, #step2-title, #step2-title *, #step0-title, #step0-title * {
   margin: 0 !important;
   padding: 0 !important;
   background: transparent !important;
@@ -563,7 +570,7 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
   color: #333a47 !important;
   font-weight: 700 !important;
 }
-#step-body { gap: 12px !important; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
+#step-body, #step0-body { gap: 12px !important; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; }
 #collapse-btn { flex: 0 0 auto !important; min-width: 110px !important; max-width: 140px !important; }
 
 /* What the step shrinks to: a strip of small result previews */
@@ -737,8 +744,8 @@ gradio-app, gradio-app > div, main, .app, .main, .wrap.app {
 .exp-done .exp-fill { background: linear-gradient(#bfeeff 0%, #6fd0f5 48%, #3aa8dc 52%, #55bdea 100%); }
 
 /* Step headings: centered, spaced capitals, like a window title */
-#step-title h4, #step2-title h4 { text-align: center !important; text-transform: uppercase; letter-spacing: 3px; }
-#step2-title { border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
+#step-title h4, #step2-title h4, #step0-title h4 { text-align: center !important; text-transform: uppercase; letter-spacing: 3px; }
+#step2-title, #step0-title { border-bottom: 1px solid #8e9aab !important; padding-bottom: 6px !important; }
 
 /* ---- Round icon buttons --------------------------------------------------------------
    Blue O = process this photo, red X = remove it (bottom of each card); gold circles in the
