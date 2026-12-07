@@ -3,5 +3,7 @@ __pycache__/
 *.pyc
 .env
 models/
-outputs/inputs/*
+outputs/
+inputs/*
 !inputs/.gitkeep
+third_party/

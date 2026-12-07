@@ -10,7 +10,22 @@ Build a Python pipeline, orchestrated by a Claude-powered agent, that turns imag
 - Later: terrain/landscapes, generated from a heightmap or elevation data (separate module, not image-to-3D)
 
 ## Status
-Development environment is working. `preprocess.py` is written and the user confirmed it works well on 3 real images (2026-11-28). `app.py` (Gradio UI for the preprocessing step) is written but has NOT been run with real Gradio yet: Gradio was not installable in Claude's sandbox, so the UI wiring was only tested against a stub. No other pipeline code yet.
+Development environment is working. `preprocess.py` is written and the user confirmed it works well on 3 real images (2026-11-28). `app.py` (Gradio UI for the preprocessing step) is written but has NOT been run with real Gradio yet: Gradio was not installable in Claude's sandbox, so the UI wiring was only tested against a stub. 2026-12-02: step 2 (mesh generation) is written, `generate.py` plus the Step 2 panel in `app.py` (replaces the placeholder shown after Next). Tested only with stand-ins (no torch, no Hunyuan3D, no Gradio in Claude's sandbox); it has NOT run on the user's machine. No repair/scaling code yet.
+
+### generate.py + Step 2 panel (2026-12-02, not yet run for real)
+- Choice: Hunyuan3D 2.x shape generation only (no texturing, which suits FDM and avoids its CUDA-only C++ texture extensions). Backends in `generate.BACKENDS`: `hunyuan-mv` (Hunyuan3D-2mv, uses the front/left/back views; default) and `hunyuan-mini` (Hunyuan3D-2mini, single front view). Both load with `Hunyuan3DDiTFlowMatchingPipeline.from_pretrained(repo, subfolder=..., use_safetensors=True, device="cuda")` (on AMD ROCm builds PyTorch calls the GPU "cuda"). Right and top views are not accepted by the multi-view model and are ignored with a note.
+- Input: the newest step-1 run folder (`outputs/prep/<run>/*_rgba.png`; the angle is read from the filename, e.g. `01_front_hero_rgba.png`). RGBA images go straight in, so the model's own background removal is skipped.
+- Output: `outputs/mesh/<timestamp>/mesh.glb` (for the viewer), `mesh.stl`, `info.json` (faces, watertight, extent in model units, backend, quality, seed). This is a RAW mesh: not scaled, not flattened, not checked for printability (that is `repair.py`, next).
+- Detail presets `generate.QUALITY` (octree resolution, steps): draft 256/20 (default), standard 320/30, high 380/40. Starting guesses to tune on the RX 7800 XT (16 GB).
+- `check_backend()` is cheap (no heavy imports) and the UI shows its install hint when torch, `hy3dgen` or `trimesh` is missing. `python generate.py [run_dir] --backend ... --quality ... --seed N` runs it without the UI.
+- Install (NOT verified on Windows ROCm): clone https://github.com/Tencent/Hunyuan3D-2 into `third_party/` (git-ignored), `pip install -r requirements.txt` and `pip install -e .`, skipping the two "# for texture" build steps; `pip install trimesh`. The weights download on first use (several GB). The AMD PyTorch must stay: if requirements.txt tries to replace torch, stop and keep the ROCm build.
+- Preview (2026-12-02): the first real run produced a good mesh (checked in Bambu Studio) but Gradio's `gr.Model3D` showed a blank box with a browser console message "Method not implemented" (GLB). So `generate.render_views()` draws four shaded views (turning 0/90/180/270 degrees, longest axis = up) with plain numpy into `preview.png`, shown as a normal image; the Model3D now reads the STL and may still be blank. Cause of the blank viewer is unknown. Real run needed `transformers<5` and `diffusers<0.36` (a newer `huggingface_hub` breaks the old transformers; Gradio 6 declares it wants the newer hub but imports fine).
+- Step 2 panel: shows the step-1 views, Model / Detail / Seed, a Generate mesh button, the same progress gauge as step 1 (load, generate, save; timings learned in `outputs/timing.json` under `gload:`, `gen:`, `gfinish`), a rotatable `gr.Model3D` preview, stats line, Open folder. Generation shares the one-run-at-a-time queue with preprocessing. An out-of-memory error is reported with a "try Draft" hint.
+- Verified with stand-ins only: view selection and warnings, generate_mesh with a fake pipeline, progress/timing maths, the handler's success and failure paths, `build_ui()` for both themes against a permissive Gradio stub.
+- NOT verified: that `hy3dgen` installs and runs on Windows ROCm; that its shape pipeline accepts PIL RGBA images in the multi-view dict (the model card shows file paths); that its marching cubes step needs no CUDA-only package (believed to be the pure-Python scikit-image path, unconfirmed; the optional faster extractor needs a CUDA-built package); fp16 behaviour on the card; real VRAM use and speed; `gr.Model3D` rendering a GLB in the user's Gradio.
+- Known Windows/AMD risks (from other people's reports for Hunyuan3D 2.1 on ROCm): the default 2 s GPU timeout (TDR) can reset the GPU during long kernels and return wrong results silently (raise `TdrDelay`, needs admin and a reboot); first run is slow while MIOpen tunes; do not set `MIOPEN_FIND_MODE=FAST`; ROCm 6.x wheels with a 7.x runtime segfault.
+- License: Tencent's Hunyuan3D community license does not apply in the EU, UK or South Korea. The user says this is a personal project and licensing is not an issue (2026-12-02). Multi-view stays the default; the user will use single view only if it works well.
+- Fallbacks if Hunyuan3D will not run: TripoSG through the `TwelveNights/ComfyUI-3D-rocm` nodes (reported working on an RX 7800 XT under Windows 11, single image only, via ComfyUI rather than a Python call); TripoSR (MIT, single image, but its `torchmcubes` dependency needs a CUDA or CPU build that is painful on Windows); a hosted API (Meshy, Tripo, Rodin).
 
 ### preprocess.py (done, works on real images)
 - `preprocess_images(images, out_dir=None, size=512, fg_ratio=0.85, ...)` (size, fg_ratio and rembg_model may each be a list with one value per image; `cutout_cache=` dict reuses background removal results) takes a list of paths or PIL images (a single view is a list of one) and returns a list of `PreprocessResult` (`rgba` transparent, `rgb` on gray 127, `info` stats and warnings).
@@ -69,7 +84,7 @@ Development environment is working. `preprocess.py` is written and the user conf
 - Terrain gets its own module (heightmap to printable mesh), added after the figurine pipeline works
 
 ## Open questions
-- Which image-to-3D model runs on AMD ROCm under Windows? Check each candidate's dependencies for CUDA-only custom kernels before installing.
+- Does Hunyuan3D 2 shape generation (`hy3dgen`) really run on the RX 7800 XT under Windows ROCm? First real test: install per the generate.py section, run `python generate.py` on a step-1 folder, report the terminal output.
 - Printer build volume versus the 30 cm upper size (check before relying on full-size prints)
 
 ## Tech stack options
@@ -110,6 +125,6 @@ Overall: about 1-2 weeks for a working prototype, 3-6 weeks for a reliable tool.
 
 ## Next steps
 1. ~~Write `preprocess.py` and push it~~ done and confirmed on real images; preprocessing UI done (Maple default, SAO optional). NEXT (new thread): mesh generation, starting with the ROCm check below
-2. Check which image-to-3D models run on the RX 7800 XT with ROCm on Windows, then pick one
-3. Draft a single-view `generate_single.py` and a minimal `app.py`
-4. Test on one sample image, then do a test print
+2. ~~Pick a model~~ Hunyuan3D 2 (multi-view default, mini for single view); `generate.py` and the Step 2 panel written 2026-12-02. NEXT: user installs Hunyuan3D, runs it, reports what breaks; tune the detail presets to the real VRAM and speed
+3. `repair.py` and a Step 3 panel: watertight check, fix normals, drop fragments, flatten the base, scale to the target height (10-30 cm), enforce the nozzle's minimum feature size
+4. Test on one sample, then do a test print
