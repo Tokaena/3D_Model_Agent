@@ -43,6 +43,7 @@ from typing import Callable, Sequence
 from PIL import Image
 
 import generate as gen
+import generate_step
 import preprocess as pp
 import ui_theme
 
@@ -714,6 +715,11 @@ def build_ui(theme: str | None = None):
 
         gr.Markdown(f"### {APP_NAME}", elem_id="app-title")
 
+        # ---- Step 0: make the character images from a text description (optional) ---------
+        # Closed until opened. "Send to Preprocess" adds the chosen set to the photo cards below.
+        with gr.Column(elem_id="step-images"):
+            imgs = generate_step.build_panel(gr)
+
         # ---- Step 1: Preprocess, in its own bordered frame ------------------------------
         # Later steps get their own frames below this one. Minimizing shrinks this step to
         # a strip of thumbnails, which is also how it looks once the next step starts.
@@ -871,6 +877,26 @@ def build_ui(theme: str | None = None):
 
     def clear():
         return to_updates(layout_for([], []))
+
+    def send_generated(data):
+        """Add the chosen generated set (source as Front, then its views) to the photo cards."""
+        paths, angles, settings = current(data)
+        before = len(paths)
+        try:
+            run = generate_step.open_run(data[imgs.name])
+            cid = data[imgs.choice]
+            new = generate_step.files_to_send(run, cid)
+        except (ValueError, OSError, ImportError) as exc:
+            return to_updates(layout_for(paths, angles, f"⚠ {exc}", settings))
+        paths, angles, notice = add_images(paths, angles, new)
+        settings += [default_settings() for _ in range(len(paths) - before)]
+        if not notice:
+            added = len(paths) - before
+            notice = (f"Added {added} images from set #{cid}. The source is labeled Front. Step 2 also needs "
+                      "a Left and/or Back view, and ignores unlabeled ones: set the Angle of a side view "
+                      "(az090 or az270, check it against the picture) and a back-ish view (az150 or az210), then Process."
+                      if added else f"Set #{cid} is already loaded.")
+        return to_updates(layout_for(paths, angles, notice, settings))
 
     # Outputs of the Process buttons: progress, status, Open folder, Next, last run,
     # processed, then (result, badge) per slot.
@@ -1083,6 +1109,7 @@ def build_ui(theme: str | None = None):
         for i, btn in enumerate(remove_btns):
             btn.click(make_remove(i), {paths_state, *setting_inputs}, all_outputs)
         clear_btn.click(clear, None, all_outputs)
+        imgs.send_btn.click(send_generated, {imgs.name, imgs.choice, paths_state, *setting_inputs}, all_outputs)
         process_btn.click(make_process(None), proc_inputs, proc_outputs, **queue_args)
         for i, btn in enumerate(proc_btns):
             btn.click(make_process(i), proc_inputs, proc_outputs, **queue_args)
